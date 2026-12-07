@@ -23,7 +23,8 @@ citing an untouched section of the same document is left alone.
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`.
+Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`
+(or in a `.env` file: add `--env-file .env` after `uv run` in the commands below).
 
 ```
 uv sync
@@ -35,7 +36,7 @@ uv run python tests/test_graph.py     # graph logic, no LLM call
 ```
 uv run recall load data/sources/cancellation.md data/sources/roaming.md data/sources/billing.md
 uv run recall ask --customer "Alice Martin" "If I cancel today, when does my plan stop?"
-uv run recall ask --customer "Bob Durand" "Is there a fee if I cancel my 12-month plan early?"
+uv run recall ask --customer "Bob Durand" "On which day of the month am I billed?"
 uv run recall ask --customer "Chloe Petit" "How much does mobile data cost in Japan?"
 uv run recall status
 
@@ -45,7 +46,7 @@ uv run recall review
 uv run recall status
 ```
 
-Alice and Chloe get a correction; Bob's answer cites an unchanged passage and stays valid.
+Alice and Chloe get a correction; Bob's answer cites an unchanged source and stays valid.
 
 The graph is a single file, `recall.rl`. Inspect it with the Relate CLI:
 

@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# secrets
+.env
+
 # local graph stores
 *.rl
 
