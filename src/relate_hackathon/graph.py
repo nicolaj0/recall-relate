@@ -1,0 +1,235 @@
+"""Provenance graph on Relate: every answer stays linked to the passages it cited.
+
+Model
+-----
+(:Source {id, title, version})
+(:Passage {id, key, heading, text, version, current})-[:FROM]->(:Source)
+(:Passage)-[:SUPERSEDED_BY]->(:Passage)            old version -> next version
+(:Customer {id, name})-[:ASKED]->(:Question {id, text, asked_at})
+(:Answer {id, text, status, created_at})-[:ANSWERS]->(:Question)
+(:Answer)-[:GIVEN_TO]->(:Customer)
+(:Answer)-[:CITES]->(:Passage)
+(:Correction {id, text, status, created_at})-[:CORRECTS]->(:Answer)
+(:Correction)-[:BASED_ON]->(:Passage)
+
+Answer.status: valid -> stale (a cited passage changed) -> corrected.
+"""
+from __future__ import annotations
+
+import os
+import re
+from uuid import uuid4
+
+import relate
+
+DEFAULT_DB = os.environ.get("RECALL_DB", "./recall.rl")
+
+SCHEMA = [
+    "CREATE CONSTRAINT source_id IF NOT EXISTS FOR (s:Source) REQUIRE s.id IS UNIQUE",
+    "CREATE CONSTRAINT passage_id IF NOT EXISTS FOR (p:Passage) REQUIRE p.id IS UNIQUE",
+    "CREATE CONSTRAINT answer_id IF NOT EXISTS FOR (a:Answer) REQUIRE a.id IS UNIQUE",
+    "CREATE CONSTRAINT customer_id IF NOT EXISTS FOR (c:Customer) REQUIRE c.id IS UNIQUE",
+    "CREATE FULLTEXT INDEX passage_ft IF NOT EXISTS FOR (p:Passage) ON EACH [p.heading, p.text]",
+]
+
+
+def connect(path: str | None = None):
+    db = relate.connect(path or DEFAULT_DB)
+    for statement in SCHEMA:
+        db.execute(statement)
+    return db
+
+
+def _rows(db, query: str, params: dict | None = None) -> list[dict]:
+    return [row.data() for row in db.execute(query, params or {})]
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def parse_markdown(markdown: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split a source into (title, [(heading, text)]): '# ' is the title, each '## ' a passage."""
+    title = ""
+    sections: list[tuple[str, list[str]]] = []
+    for line in markdown.splitlines():
+        if line.startswith("## "):
+            sections.append((line[3:].strip(), []))
+        elif line.startswith("# ") and not title:
+            title = line[2:].strip()
+        elif sections:
+            sections[-1][1].append(line)
+    parsed = [(h, " ".join(" ".join(body).split())) for h, body in sections]
+    return title, [(h, t) for h, t in parsed if t]
+
+
+def upsert_source(db, source_id: str, markdown: str) -> dict:
+    """Create a source, or publish a new revision of it.
+
+    Only passages whose text really changed get a new version; the old version is
+    kept, linked with SUPERSEDED_BY, and every valid answer citing it becomes stale.
+    """
+    title, sections = parse_markdown(markdown)
+    if not sections:
+        raise ValueError(f"source {source_id!r} has no '## ' section")
+
+    current = {
+        row["key"]: row
+        for row in _rows(
+            db,
+            "MATCH (p:Passage {current: true})-[:FROM]->(:Source {id: $id}) "
+            "RETURN p.key AS key, p.id AS id, p.text AS text",
+            {"id": source_id},
+        )
+    }
+    added, changed, removed = [], [], []
+
+    db.autocommit = False  # one transaction for the whole revision
+    try:
+        db.execute(
+            "MERGE (s:Source {id: $id}) "
+            "SET s.title = $title, s.version = coalesce(s.version, 0) + 1, "
+            "s.updated_at = toString(datetime())",
+            {"id": source_id, "title": title or source_id},
+        )
+        for heading, text in sections:
+            key = f"{source_id}#{slug(heading)}"
+            old = current.pop(key, None)
+            if old is not None and old["text"] == text:
+                continue
+            version = 1 + _rows(
+                db, "MATCH (p:Passage {key: $key}) RETURN count(p) AS n", {"key": key}
+            )[0]["n"]
+            new_id = f"{key}@v{version}"
+            db.execute(
+                "MATCH (s:Source {id: $sid}) "
+                "CREATE (p:Passage {id: $id, key: $key, heading: $heading, text: $text, "
+                "version: $version, current: true})-[:FROM]->(s)",
+                {"sid": source_id, "id": new_id, "key": key, "heading": heading,
+                 "text": text, "version": version},
+            )
+            if old is None:
+                added.append(new_id)
+            else:
+                db.execute(
+                    "MATCH (o:Passage {id: $old}), (n:Passage {id: $new}) "
+                    "SET o.current = false CREATE (o)-[:SUPERSEDED_BY]->(n)",
+                    {"old": old["id"], "new": new_id},
+                )
+                changed.append(old["id"])
+        for old in current.values():  # section deleted from the source
+            db.execute("MATCH (p:Passage {id: $id}) SET p.current = false", {"id": old["id"]})
+            removed.append(old["id"])
+
+        stale = _rows(
+            db,
+            "MATCH (a:Answer {status: 'valid'})-[:CITES]->(p:Passage) WHERE p.id IN $ids "
+            "WITH DISTINCT a SET a.status = 'stale' RETURN a.id AS id",
+            {"ids": changed + removed},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.autocommit = True
+
+    return {
+        "source": source_id,
+        "added": added,
+        "changed": changed,
+        "removed": removed,
+        "stale_answers": [row["id"] for row in stale],
+    }
+
+
+def search_passages(db, query: str, limit: int = 5) -> list[dict]:
+    """Full-text search over the current passages only."""
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", query) if len(w) > 2]
+    if not words:
+        return []
+    return _rows(
+        db,
+        "CALL db.index.fulltext.queryNodes('passage_ft', $q) YIELD node, score "
+        "WITH node, score WHERE node.current "
+        "MATCH (node)-[:FROM]->(s:Source) "
+        "RETURN node.id AS passage_id, s.title AS source, node.heading AS heading, "
+        "node.text AS text, score ORDER BY score DESC LIMIT $limit",
+        {"q": " ".join(words), "limit": limit},
+    )
+
+
+def _require_current(db, passage_ids: list[str]) -> list[str]:
+    ids = list(dict.fromkeys(passage_ids))
+    if not ids:
+        raise ValueError("at least one passage_id is required")
+    found = {
+        row["id"]
+        for row in _rows(
+            db, "MATCH (p:Passage) WHERE p.id IN $ids AND p.current RETURN p.id AS id", {"ids": ids}
+        )
+    }
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise ValueError(f"unknown or outdated passage ids: {missing}")
+    return ids
+
+
+def record_answer(db, customer: str, question: str, answer: str, passage_ids: list[str]) -> str:
+    """Store an answer with its provenance. Returns the answer id."""
+    ids = _require_current(db, passage_ids)
+    answer_id = "ans-" + uuid4().hex[:8]
+    db.execute(
+        "MERGE (c:Customer {id: $cid}) SET c.name = $name "
+        "CREATE (q:Question {id: $qid, text: $question, asked_at: toString(datetime())}) "
+        "CREATE (a:Answer {id: $aid, text: $answer, status: 'valid', "
+        "created_at: toString(datetime())}) "
+        "CREATE (c)-[:ASKED]->(q) CREATE (a)-[:ANSWERS]->(q) CREATE (a)-[:GIVEN_TO]->(c) "
+        "WITH a MATCH (p:Passage) WHERE p.id IN $ids CREATE (a)-[:CITES]->(p)",
+        {"cid": slug(customer), "name": customer, "qid": "q-" + uuid4().hex[:8],
+         "question": question, "aid": answer_id, "answer": answer, "ids": ids},
+    )
+    return answer_id
+
+
+def stale_answers(db) -> list[dict]:
+    """Answers whose cited passages changed, with what changed and who received them."""
+    return _rows(
+        db,
+        "MATCH (c:Customer)-[:ASKED]->(q:Question)<-[:ANSWERS]-(a:Answer {status: 'stale'}) "
+        "MATCH (a)-[:CITES]->(old:Passage {current: false})-[:FROM]->(s:Source) "
+        "OPTIONAL MATCH (old)-[:SUPERSEDED_BY*]->(new:Passage {current: true}) "
+        "RETURN a.id AS answer_id, c.name AS customer, q.text AS question, a.text AS answer, "
+        "collect({source: s.title, heading: old.heading, old_text: old.text, "
+        "new_passage_id: new.id, new_text: new.text}) AS changes "
+        "ORDER BY answer_id",
+    )
+
+
+def save_correction(db, answer_id: str, text: str, passage_ids: list[str]) -> str:
+    """Attach a draft correction to a stale answer. Returns the correction id."""
+    ids = _require_current(db, passage_ids)
+    if not _rows(db, "MATCH (a:Answer {id: $id, status: 'stale'}) RETURN a.id AS id", {"id": answer_id}):
+        raise ValueError(f"{answer_id!r} is not a stale answer")
+    correction_id = "cor-" + uuid4().hex[:8]
+    db.execute(
+        "MATCH (a:Answer {id: $aid}) SET a.status = 'corrected' "
+        "CREATE (k:Correction {id: $kid, text: $text, status: 'draft', "
+        "created_at: toString(datetime())})-[:CORRECTS]->(a) "
+        "WITH k MATCH (p:Passage) WHERE p.id IN $ids CREATE (k)-[:BASED_ON]->(p)",
+        {"aid": answer_id, "kid": correction_id, "text": text, "ids": ids},
+    )
+    return correction_id
+
+
+def overview(db) -> list[dict]:
+    """One row per answer: who, what, status, cited passages, correction if any."""
+    return _rows(
+        db,
+        "MATCH (c:Customer)-[:ASKED]->(q:Question)<-[:ANSWERS]-(a:Answer) "
+        "OPTIONAL MATCH (a)-[:CITES]->(p:Passage) "
+        "WITH c, q, a, collect(p.id) AS cites "
+        "OPTIONAL MATCH (k:Correction)-[:CORRECTS]->(a) "
+        "RETURN a.id AS answer_id, a.status AS status, c.name AS customer, "
+        "q.text AS question, cites, k.text AS correction ORDER BY a.created_at",
+    )

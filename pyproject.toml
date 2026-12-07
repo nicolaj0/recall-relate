@@ -1,0 +1,20 @@
+[project]
+name = "relate-hackathon"
+version = "0.1.0"
+description = "Recall: a support agent that knows which of its past answers became wrong"
+readme = "README.md"
+authors = [
+    { name = "Julien" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.18.0",
+    "relate-db>=1.5.0",
+]
+
+[project.scripts]
+recall = "relate_hackathon:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"

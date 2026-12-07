@@ -1,0 +1,54 @@
+# Recall
+
+A support agent that knows which of its past answers became wrong.
+
+A RAG agent forgets where its answers came from. Recall keeps every answer linked, in a
+[Relate](https://relatedb.ai/) graph, to the exact passages it cited and to the customer
+who received it. When a source is revised, one traversal finds the answers that are now
+wrong and who must be told, and the agent drafts the corrections.
+
+All data in this repository is fictional (Nimbus Mobile does not exist).
+
+## Graph model
+
+```
+(Customer)-[:ASKED]->(Question)<-[:ANSWERS]-(Answer)-[:CITES]->(Passage)-[:FROM]->(Source)
+(Answer)-[:GIVEN_TO]->(Customer)
+(Passage v1)-[:SUPERSEDED_BY]->(Passage v2)
+(Correction)-[:CORRECTS]->(Answer)      (Correction)-[:BASED_ON]->(Passage)
+```
+
+A revision only creates a new version of the passages whose text changed, so an answer
+citing an untouched section of the same document is left alone.
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`.
+
+```
+uv sync
+uv run python tests/test_graph.py     # graph logic, no LLM call
+```
+
+## Demo
+
+```
+uv run recall load data/sources/cancellation.md data/sources/roaming.md data/sources/billing.md
+uv run recall ask --customer "Alice Martin" "If I cancel today, when does my plan stop?"
+uv run recall ask --customer "Bob Durand" "Is there a fee if I cancel my 12-month plan early?"
+uv run recall ask --customer "Chloe Petit" "How much does mobile data cost in Japan?"
+uv run recall status
+
+# The knowledge base changes: notice period 30 -> 14 days, Travel Pass 4 -> 6 EUR.
+uv run recall load data/revisions/cancellation.md data/revisions/roaming.md
+uv run recall review
+uv run recall status
+```
+
+Alice and Chloe get a correction; Bob's answer cites an unchanged passage and stays valid.
+
+The graph is a single file, `recall.rl`. Inspect it with the Relate CLI:
+
+```
+relate query --database ./recall.rl "MATCH (a:Answer)-[:CITES]->(p) RETURN a.status, p.id"
+```
