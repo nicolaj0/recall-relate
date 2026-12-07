@@ -61,6 +61,16 @@ def main() -> None:
     status = {row["answer_id"]: row["status"] for row in graph.overview(db)}
     assert status == {notice: "corrected", fee: "valid", travel: "stale"}, status
 
+    from relate_hackathon import viz
+
+    snap = viz.snapshot(db)
+    assert {n["label"] for n in snap["nodes"]} == {
+        "Source", "Passage", "Customer", "Question", "Answer", "Correction"}
+    assert {"from": f"Answer:{notice}", "type": "CITES",
+            "to": "Passage:cancellation#notice-period@v1"} in snap["edges"]
+    page = viz.render(snap, before=snap)
+    assert "/*DATA*/" not in page and "cancellation#notice-period@v2" in page
+
     db.close()
     print("ok")
 

@@ -23,6 +23,14 @@ def main() -> None:
     commands.add_parser("review", help="draft corrections for answers made stale by a revision")
     commands.add_parser("status", help="show every answer, its status and its citations")
 
+    snap = commands.add_parser("snapshot", help="save the current graph, to compare against later")
+    snap.add_argument("file", type=Path)
+
+    viz = commands.add_parser("viz", help="write a standalone HTML view of the graph")
+    viz.add_argument("file", type=Path)
+    viz.add_argument("--before", type=Path, help="snapshot taken before a revision, for a before/after toggle")
+    viz.add_argument("--open", action="store_true", help="open the page in the browser")
+
     args = parser.parse_args()
     db = graph.connect(args.db)
     try:
@@ -38,6 +46,21 @@ def main() -> None:
             from .agent import review_stale_answers
 
             print(review_stale_answers(db))
+        elif args.command == "snapshot":
+            from .viz import snapshot
+
+            args.file.write_text(json.dumps(snapshot(db)), encoding="utf-8")
+            print(f"snapshot saved to {args.file}")
+        elif args.command == "viz":
+            from .viz import render, snapshot
+
+            before = json.loads(args.before.read_text(encoding="utf-8")) if args.before else None
+            args.file.write_text(render(snapshot(db), before), encoding="utf-8")
+            print(f"graph written to {args.file}")
+            if args.open:
+                import webbrowser
+
+                webbrowser.open(args.file.resolve().as_uri())
         elif args.command == "status":
             for row in graph.overview(db):
                 print(f"[{row['status']:9}] {row['answer_id']}  {row['customer']}: {row['question']}")

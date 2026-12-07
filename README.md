@@ -40,11 +40,18 @@ uv run recall ask --customer "Bob Durand" "On which day of the month am I billed
 uv run recall ask --customer "Chloe Petit" "How much does mobile data cost in Japan?"
 uv run recall status
 
+uv run recall snapshot before.json
+
 # The knowledge base changes: notice period 30 -> 14 days, Travel Pass 4 -> 6 EUR.
 uv run recall load data/revisions/cancellation.md data/revisions/roaming.md
+uv run recall viz graph.html --before before.json --open
 uv run recall review
 uv run recall status
 ```
+
+`recall viz` writes a standalone HTML page of the graph. With `--before`, a toggle
+switches between the graph before and after the revision: stale answers turn red, along
+with the citation that broke, and each outdated passage sits next to its new version.
 
 Alice and Chloe get a correction; Bob's answer cites an unchanged source and stays valid.
 

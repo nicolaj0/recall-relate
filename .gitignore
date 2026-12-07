@@ -15,3 +15,8 @@ wheels/
 # local graph stores
 *.rl
 
+
+# generated views
+before.json
+graph.html
+
