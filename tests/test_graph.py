@@ -33,8 +33,15 @@ def main() -> None:
                                  "4 EUR per day with a Travel Pass.",
                                  ["roaming#roaming-outside-the-european-union@v1"])
 
-    # Reloading identical sources changes nothing.
+    # Reloading identical sources changes nothing, not even the source version.
     assert all(not (r["added"] or r["changed"] or r["removed"]) for r in load(db, "sources"))
+    listed = {s["id"]: s for s in graph.sources(db)}
+    assert all(s["version"] == 1 for s in listed.values()), listed
+    assert listed["cancellation"]["markdown"].count("## ") == 3
+    assert listed["cancellation"]["cited"] == [
+        {"heading": "Notice period", "customers": ["Alice Martin"]},
+        {"heading": "Early termination fee", "customers": ["Bob Durand"]},
+    ], listed["cancellation"]["cited"]
 
     revised = {r["source"]: r for r in load(db, "revisions")}
     assert revised["cancellation"]["changed"] == ["cancellation#notice-period@v1"]

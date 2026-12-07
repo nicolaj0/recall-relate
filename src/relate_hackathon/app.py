@@ -43,7 +43,8 @@ def serve(db, port: int = 8000) -> None:
         from .agent import review_stale_answers
 
         if not graph.stale_answers(db):
-            return {"summary": "No stale answer to correct."}
+            return {"summary": "Nothing to correct: no answer already sent cites a passage that "
+                               "changed. Edit a section listed under \"Cited by sent answers\"."}
         return {"summary": review_stale_answers(db)}
 
     def api_reset(_body):
@@ -146,6 +147,7 @@ PAGE = r"""<!doctype html>
          background: var(--bg); border-radius: 0 6px 6px 0; white-space: pre-wrap; }
   .out.err { border-color: var(--stale); color: var(--stale); }
   .out:empty { display: none; }
+  .hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
   li { border-left: 3px solid var(--line); padding-left: 9px; }
   li.valid { border-color: var(--valid); } li.stale { border-color: var(--stale); } li.corrected { border-color: var(--corrected); }
@@ -172,6 +174,7 @@ PAGE = r"""<!doctype html>
     <section>
       <h2>2 &middot; THE KNOWLEDGE BASE CHANGES</h2>
       <select id="source" aria-label="Source"></select>
+      <p class="hint" id="cited"></p>
       <textarea id="markdown" spellcheck="false" aria-label="Source text"></textarea>
       <button id="revise">Publish revision</button>
       <p class="out" id="revise-out"></p>
@@ -232,6 +235,10 @@ async function refresh(view = "after") {
 function fillSource() {
   const source = sources.find(s => s.id === $("source").value);
   $("markdown").value = source ? source.markdown : "";
+  $("cited").textContent = !source ? "" : source.cited.length
+    ? "Cited by sent answers: " + source.cited.map(c => `${c.heading} (${c.customers.join(", ")})`).join("; ") +
+      ". Editing one of these sections makes those answers stale."
+    : "No sent answer cites this source yet, so editing it will not make any answer stale.";
 }
 
 async function run(button, outId, busy, work) {
@@ -261,7 +268,9 @@ $("revise").onclick = () => run($("revise"), "revise-out", "Publishing…", asyn
   const touched = r.changed.length + r.removed.length + r.added.length;
   show("revise-out", touched
     ? `${r.changed.length} passage(s) changed, ${r.added.length} added, ${r.removed.length} removed. ` +
-      `${r.stale_answers.length} answer(s) already sent are now stale.`
+      (r.stale_answers.length
+        ? `${r.stale_answers.length} answer(s) already sent cited them and are now stale.`
+        : "No answer already sent cited them, so nobody needs a correction.")
     : "Nothing changed in this source.");
   await refresh("after");
 });

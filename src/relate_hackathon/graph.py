@@ -83,6 +83,7 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
         )
     }
     added, changed, removed = [], [], []
+    existed = bool(current)
 
     db.autocommit = False  # one transaction for the whole revision
     try:
@@ -129,7 +130,10 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
             "WITH DISTINCT a SET a.status = 'stale' RETURN a.id AS id",
             {"ids": changed + removed},
         )
-        db.commit()
+        if existed and not (added or changed or removed):
+            db.rollback()  # identical text: keep the source at its current version
+        else:
+            db.commit()
     except Exception:
         db.rollback()
         raise
@@ -154,9 +158,18 @@ def sources(db) -> list[dict]:
         "RETURN s.id AS id, s.title AS title, s.version AS version, "
         "collect({heading: p.heading, text: p.text}) AS passages ORDER BY id",
     )
+    cited = _rows(
+        db,
+        "MATCH (c:Customer)<-[:GIVEN_TO]-(:Answer {status: 'valid'})-[:CITES]->"
+        "(p:Passage {current: true})-[:FROM]->(s:Source) "
+        "WITH s, p, collect(DISTINCT c.name) AS customers ORDER BY p.position "
+        "RETURN s.id AS id, collect({heading: p.heading, customers: customers}) AS cited",
+    )
+    cited_by_source = {row["id"]: row["cited"] for row in cited}
     for row in rows:
         body = "".join(f"\n## {p['heading']}\n\n{p['text']}\n" for p in row.pop("passages") if p["heading"])
         row["markdown"] = f"# {row['title']}\n{body}"
+        row["cited"] = cited_by_source.get(row["id"], [])
     return rows
 
 
