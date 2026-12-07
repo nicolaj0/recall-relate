@@ -7,7 +7,8 @@ import json
 def snapshot(db) -> dict:
     """The whole graph as plain data: {nodes: [{id, label, props}], edges: [{from, type, to}]}."""
     nodes = [
-        {"id": f"{row['label']}:{row['props']['id']}", "label": row["label"], "props": row["props"]}
+        {"id": f"{row['label']}:{row['props']['id']}", "label": row["label"],
+         "props": {k: v for k, v in row["props"].items() if k != "embedding"}}
         for row in (r.data() for r in db.execute(
             "MATCH (n) RETURN labels(n)[0] AS label, properties(n) AS props"))
     ]

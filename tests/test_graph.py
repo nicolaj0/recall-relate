@@ -25,6 +25,13 @@ def main() -> None:
     hits = graph.search_passages(db, "How long is the notice period to cancel?")
     assert hits and hits[0]["passage_id"] == "cancellation#notice-period@v1", hits
 
+    # No word in common with the passage: only the vector index can find it.
+    semantic = graph.search_passages(db, "Stopping my subscription")
+    assert semantic[0]["passage_id"].startswith("cancellation#"), semantic
+    assert all(hit["matched"] == ["vector"] for hit in semantic), semantic
+    # Found by both indexes.
+    assert set(hits[0]["matched"]) == {"vector", "keyword"}, hits
+
     notice = graph.record_answer(db, "Alice Martin", "When does my cancellation take effect?",
                                  "30 days after your request.", ["cancellation#notice-period@v1"])
     fee = graph.record_answer(db, "Bob Durand", "Is there a fee to cancel?",

@@ -63,7 +63,7 @@ def _search_tool(db):
         """Search the current knowledge base. Returns passages with their ids.
 
         Args:
-            query: Keywords describing what you are looking for.
+            query: What you are looking for, as a natural-language phrase or keywords.
         """
         return json.dumps(graph.search_passages(db, query))
 

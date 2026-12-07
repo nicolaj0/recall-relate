@@ -21,6 +21,14 @@ All data in this repository is fictional (Nimbus Mobile does not exist).
 A revision only creates a new version of the passages whose text changed, so an answer
 citing an untouched section of the same document is left alone.
 
+## Retrieval
+
+Passages are found with a hybrid search, both sides running inside Relate: a vector index
+(embeddings computed locally with `BAAI/bge-small-en-v1.5` through fastembed, no API key)
+and a full-text index, merged by reciprocal rank fusion. "Stopping my subscription" finds
+the cancellation passages although it shares no word with them. Outdated passage versions
+stay in the graph but are never returned.
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`

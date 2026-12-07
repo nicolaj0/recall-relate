@@ -30,13 +30,40 @@ SCHEMA = [
     "CREATE CONSTRAINT answer_id IF NOT EXISTS FOR (a:Answer) REQUIRE a.id IS UNIQUE",
     "CREATE CONSTRAINT customer_id IF NOT EXISTS FOR (c:Customer) REQUIRE c.id IS UNIQUE",
     "CREATE FULLTEXT INDEX passage_ft IF NOT EXISTS FOR (p:Passage) ON EACH [p.heading, p.text]",
+    "CREATE VECTOR INDEX passage_vec IF NOT EXISTS FOR (p:Passage) ON (p.embedding) "
+    "OPTIONS {indexConfig: {`vector.dimensions`: 384, `vector.similarity_function`: 'cosine'}}",
 ]
+
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"  # 384 dimensions, runs locally, no API key
+_model = None
+
+
+def _embedder():
+    global _model
+    if _model is None:
+        from fastembed import TextEmbedding
+
+        _model = TextEmbedding(EMBEDDING_MODEL)
+    return _model
+
+
+def embed_passage(heading: str, text: str) -> list[float]:
+    return [float(x) for x in next(iter(_embedder().passage_embed([f"{heading}. {text}"])))]
+
+
+def embed_query(query: str) -> list[float]:
+    return [float(x) for x in next(iter(_embedder().query_embed([query])))]
 
 
 def connect(path: str | None = None):
     db = relate.connect(path or DEFAULT_DB)
     for statement in SCHEMA:
         db.execute(statement)
+    # Graphs created before vector search existed: embed their passages once.
+    for row in _rows(db, "MATCH (p:Passage) WHERE p.embedding IS NULL "
+                         "RETURN p.id AS id, p.heading AS heading, p.text AS text"):
+        db.execute("MATCH (p:Passage {id: $id}) SET p.embedding = $e",
+                   {"id": row["id"], "e": embed_passage(row["heading"], row["text"])})
     return db
 
 
@@ -107,9 +134,10 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
             db.execute(
                 "MATCH (s:Source {id: $sid}) "
                 "CREATE (p:Passage {id: $id, key: $key, heading: $heading, text: $text, "
-                "version: $version, position: $pos, current: true})-[:FROM]->(s)",
+                "version: $version, position: $pos, current: true, embedding: $e})-[:FROM]->(s)",
                 {"sid": source_id, "id": new_id, "key": key, "heading": heading,
-                 "text": text, "version": version, "pos": position},
+                 "text": text, "version": version, "pos": position,
+                 "e": embed_passage(heading, text)},
             )
             if old is None:
                 added.append(new_id)
@@ -179,19 +207,54 @@ def reset(db) -> None:
 
 
 def search_passages(db, query: str, limit: int = 5) -> list[dict]:
-    """Full-text search over the current passages only."""
-    words = [w for w in re.findall(r"[A-Za-z0-9]+", query) if len(w) > 2]
-    if not words:
+    """Hybrid search over the current passages: vector index + full-text index.
+
+    The two rankings are merged with reciprocal rank fusion, so a passage found by
+    meaning and by keywords comes first. `matched` tells which index found it.
+    """
+    if not query.strip():
         return []
-    return _rows(
-        db,
-        "CALL db.index.fulltext.queryNodes('passage_ft', $q) YIELD node, score "
-        "WITH node, score WHERE node.current "
-        "MATCH (node)-[:FROM]->(s:Source) "
-        "RETURN node.id AS passage_id, s.title AS source, node.heading AS heading, "
-        "node.text AS text, score ORDER BY score DESC LIMIT $limit",
-        {"q": " ".join(words), "limit": limit},
-    )
+    pool = limit * 4  # the indexes also hold outdated versions, filtered out below
+    rankings = {
+        "vector": _rows(
+            db,
+            "CALL db.index.vector.queryNodes('passage_vec', $k, $q) YIELD node, score "
+            "WITH node, score WHERE node.current "
+            "RETURN node.id AS id ORDER BY score DESC LIMIT $limit",
+            {"k": pool, "q": embed_query(query), "limit": limit},
+        )
+    }
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", query) if len(w) > 2]
+    if words:
+        rankings["keyword"] = _rows(
+            db,
+            "CALL db.index.fulltext.queryNodes('passage_ft', $q) YIELD node, score "
+            "WITH node, score WHERE node.current "
+            "RETURN node.id AS id ORDER BY score DESC LIMIT $limit",
+            {"q": " ".join(words), "limit": limit},
+        )
+
+    fused: dict[str, dict] = {}
+    for name, rows in rankings.items():
+        for rank, row in enumerate(rows):
+            hit = fused.setdefault(row["id"], {"score": 0.0, "matched": []})
+            hit["score"] += 1 / (60 + rank)
+            hit["matched"].append(name)
+    best = sorted(fused, key=lambda i: fused[i]["score"], reverse=True)[:limit]
+
+    details = {
+        row["passage_id"]: row
+        for row in _rows(
+            db,
+            "MATCH (p:Passage)-[:FROM]->(s:Source) WHERE p.id IN $ids "
+            "RETURN p.id AS passage_id, s.title AS source, p.heading AS heading, p.text AS text",
+            {"ids": best},
+        )
+    }
+    return [
+        {**details[i], "score": round(fused[i]["score"], 4), "matched": fused[i]["matched"]}
+        for i in best
+    ]
 
 
 def _require_current(db, passage_ids: list[str]) -> list[str]:
