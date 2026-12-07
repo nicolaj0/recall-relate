@@ -31,7 +31,22 @@ uv sync
 uv run python tests/test_graph.py     # graph logic, no LLM call
 ```
 
-## Demo
+## Demo in the browser
+
+```
+uv run --env-file .env recall serve
+```
+
+Open http://127.0.0.1:8000. The page plays the whole story next to the live graph:
+
+1. **A customer asks** - pick Alice, Bob or Chloe (or type your own) and let the agent answer.
+2. **The knowledge base changes** - edit a source, for instance the notice period or the
+   Travel Pass price, and publish. Answers citing a changed passage turn red.
+3. **The agent corrects itself** - it reads what changed and drafts a correction per customer.
+
+"Reset demo" empties the graph and reloads the original knowledge base.
+
+## Demo from the command line
 
 ```
 uv run recall load data/sources/cancellation.md data/sources/roaming.md data/sources/billing.md

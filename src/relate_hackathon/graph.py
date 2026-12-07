@@ -92,10 +92,12 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
             "s.updated_at = toString(datetime())",
             {"id": source_id, "title": title or source_id},
         )
-        for heading, text in sections:
+        for position, (heading, text) in enumerate(sections):
             key = f"{source_id}#{slug(heading)}"
             old = current.pop(key, None)
             if old is not None and old["text"] == text:
+                db.execute("MATCH (p:Passage {id: $id}) SET p.position = $pos",
+                           {"id": old["id"], "pos": position})
                 continue
             version = 1 + _rows(
                 db, "MATCH (p:Passage {key: $key}) RETURN count(p) AS n", {"key": key}
@@ -104,9 +106,9 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
             db.execute(
                 "MATCH (s:Source {id: $sid}) "
                 "CREATE (p:Passage {id: $id, key: $key, heading: $heading, text: $text, "
-                "version: $version, current: true})-[:FROM]->(s)",
+                "version: $version, position: $pos, current: true})-[:FROM]->(s)",
                 {"sid": source_id, "id": new_id, "key": key, "heading": heading,
-                 "text": text, "version": version},
+                 "text": text, "version": version, "pos": position},
             )
             if old is None:
                 added.append(new_id)
@@ -141,6 +143,26 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
         "removed": removed,
         "stale_answers": [row["id"] for row in stale],
     }
+
+
+def sources(db) -> list[dict]:
+    """Every source with its current text, rebuilt as markdown from its current passages."""
+    rows = _rows(
+        db,
+        "MATCH (s:Source) OPTIONAL MATCH (p:Passage {current: true})-[:FROM]->(s) "
+        "WITH s, p ORDER BY p.position "
+        "RETURN s.id AS id, s.title AS title, s.version AS version, "
+        "collect({heading: p.heading, text: p.text}) AS passages ORDER BY id",
+    )
+    for row in rows:
+        body = "".join(f"\n## {p['heading']}\n\n{p['text']}\n" for p in row.pop("passages") if p["heading"])
+        row["markdown"] = f"# {row['title']}\n{body}"
+    return rows
+
+
+def reset(db) -> None:
+    """Empty the graph (demo rehearsals)."""
+    db.execute("MATCH (n) DETACH DELETE n")
 
 
 def search_passages(db, query: str, limit: int = 5) -> list[dict]:

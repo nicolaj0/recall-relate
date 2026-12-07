@@ -31,6 +31,9 @@ def main() -> None:
     viz.add_argument("--before", type=Path, help="snapshot taken before a revision, for a before/after toggle")
     viz.add_argument("--open", action="store_true", help="open the page in the browser")
 
+    web = commands.add_parser("serve", help="run the interactive demo in the browser")
+    web.add_argument("--port", type=int, default=8000)
+
     args = parser.parse_args()
     db = graph.connect(args.db)
     try:
@@ -46,6 +49,10 @@ def main() -> None:
             from .agent import review_stale_answers
 
             print(review_stale_answers(db))
+        elif args.command == "serve":
+            from .app import serve
+
+            serve(db, args.port)
         elif args.command == "snapshot":
             from .viz import snapshot
 
