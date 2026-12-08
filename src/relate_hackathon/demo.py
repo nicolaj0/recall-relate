@@ -65,7 +65,8 @@ def _current_ids(db, keys: list[str]) -> list[str]:
         rows = graph._rows(db, "MATCH (p:Passage {key: $key, current: true}) RETURN p.id AS id",
                            {"key": key})
         if not rows:
-            raise ValueError(f"the demo needs the passage {key!r}, missing from data/sources")
+            raise ValueError(f"this store has no passage {key!r}: it holds an older or edited knowledge "
+                             "base. Click \"Reset demo\" in the page, or use a new file with --db.")
         ids.append(rows[0]["id"])
     return ids
 
