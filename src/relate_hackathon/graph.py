@@ -6,13 +6,18 @@ Model
 (:Passage {id, key, heading, text, version, current})-[:FROM]->(:Source)
 (:Passage)-[:SUPERSEDED_BY]->(:Passage)            old version -> next version
 (:Customer {id, name})-[:ASKED]->(:Question {id, text, asked_at})
-(:Answer {id, text, status, created_at})-[:ANSWERS]->(:Question)
+(:Answer {id, text, status, note, created_at})-[:ANSWERS]->(:Question)
 (:Answer)-[:GIVEN_TO]->(:Customer)
 (:Answer)-[:CITES]->(:Passage)
-(:Correction {id, text, status, created_at})-[:CORRECTS]->(:Answer)
+(:Correction {id, text, reason, status, created_at})-[:CORRECTS]->(:Answer)
 (:Correction)-[:BASED_ON]->(:Passage)
+(:Correction)-[:SUPERSEDES]->(:Correction)         second correction -> the one before
 
-Answer.status: valid -> stale (a cited passage changed) -> corrected.
+Answer.status: valid -> stale (a passage it rests on changed), then after review either
+back to valid (the change does not affect it; `note` says why) or pending (a draft
+correction waits for a human) -> corrected (approved and sent) or stale again (rejected).
+A corrected answer becomes stale again when the passage its correction relies on changes.
+Correction.status: draft -> sent | rejected | obsolete (its passage changed before approval).
 """
 from __future__ import annotations
 
@@ -158,6 +163,22 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
             "WITH DISTINCT a SET a.status = 'stale' RETURN a.id AS id",
             {"ids": changed + removed},
         )
+        # A correction resting on a changed passage: a draft is dropped, a sent one
+        # makes its answer stale again, so the customer gets a second correction.
+        stale += _rows(
+            db,
+            "MATCH (k:Correction {status: 'draft'})-[:BASED_ON]->(p:Passage) WHERE p.id IN $ids "
+            "MATCH (k)-[:CORRECTS]->(a:Answer) "
+            "WITH DISTINCT k, a SET k.status = 'obsolete', a.status = 'stale' RETURN a.id AS id",
+            {"ids": changed + removed},
+        )
+        stale += _rows(
+            db,
+            "MATCH (k:Correction {status: 'sent'})-[:BASED_ON]->(p:Passage) WHERE p.id IN $ids "
+            "MATCH (k)-[:CORRECTS]->(a:Answer {status: 'corrected'}) "
+            "WITH DISTINCT a SET a.status = 'stale' RETURN a.id AS id",
+            {"ids": changed + removed},
+        )
         if existed and not (added or changed or removed):
             db.rollback()  # identical text: keep the source at its current version
         else:
@@ -173,8 +194,97 @@ def upsert_source(db, source_id: str, markdown: str) -> dict:
         "added": added,
         "changed": changed,
         "removed": removed,
-        "stale_answers": [row["id"] for row in stale],
+        "stale_answers": list(dict.fromkeys(row["id"] for row in stale)),
     }
+
+
+def impact(db, source_id: str, markdown: str) -> dict:
+    """What publishing this revision would break, without writing anything.
+
+    Same change detection as upsert_source (same heading -> same key, text differs),
+    then one traversal from the passages that would change or disappear to the valid
+    answers citing them and the customers who received those answers.
+    """
+    _title, sections = parse_markdown(markdown)
+    if not sections:
+        raise ValueError(f"source {source_id!r} has no '## ' section")
+
+    current = {
+        row["key"]: row
+        for row in _rows(
+            db,
+            "MATCH (p:Passage {current: true})-[:FROM]->(:Source {id: $id}) "
+            "RETURN p.key AS key, p.id AS id, p.heading AS heading, p.text AS text, "
+            "p.position AS position ORDER BY position",
+            {"id": source_id},
+        )
+    }
+    added, changed, removed = [], [], []
+    for heading, text in sections:
+        old = current.pop(f"{source_id}#{slug(heading)}", None)
+        if old is None:
+            added.append(heading)
+        elif old["text"] != text:
+            changed.append({"passage_id": old["id"], "heading": old["heading"],
+                            "old_text": old["text"], "new_text": text, "answers": []})
+    for old in current.values():  # section deleted from the source
+        removed.append({"passage_id": old["id"], "heading": old["heading"],
+                        "old_text": old["text"], "answers": []})
+
+    by_passage = {entry["passage_id"]: entry for entry in changed + removed}
+    customers: list[str] = []
+    answer_ids: set[str] = set()
+    tail = ("MATCH (a)-[:ANSWERS]->(q:Question) "
+            "RETURN p.id AS passage_id, a.id AS answer_id, c.name AS customer, q.text AS question "
+            "ORDER BY a.created_at, answer_id")
+    params = {"ids": list(by_passage)}
+    for row in _rows(  # answers citing the passage, then corrections relying on it
+        db,
+        "MATCH (c:Customer)<-[:GIVEN_TO]-(a:Answer {status: 'valid'})-[:CITES]->(p:Passage) "
+        "WHERE p.id IN $ids " + tail, params,
+    ) + _rows(
+        db,
+        "MATCH (p:Passage)<-[:BASED_ON]-(k:Correction)-[:CORRECTS]->(a:Answer)-[:GIVEN_TO]->(c:Customer) "
+        "WHERE p.id IN $ids AND k.status IN ['draft', 'sent'] AND a.status IN ['pending', 'corrected'] "
+        + tail, params,
+    ):
+        by_passage[row["passage_id"]]["answers"].append(
+            {"answer_id": row["answer_id"], "customer": row["customer"], "question": row["question"]})
+        answer_ids.add(row["answer_id"])
+        if row["customer"] not in customers:
+            customers.append(row["customer"])
+
+    return {
+        "source": source_id,
+        "changed": changed,
+        "removed": removed,
+        "added": added,
+        "customers": customers,
+        "answers": len(answer_ids),
+    }
+
+
+def format_impact(result: dict) -> str:
+    """Plain-text rendering of impact(), for the command line."""
+    if not (result["changed"] or result["removed"] or result["added"]):
+        return f"{result['source']}: nothing would change in this source."
+    lines = []
+    n = len(result["customers"])
+    if n:
+        lines.append(f"{result['source']}: {n} customer{'s' if n > 1 else ''} would hold an outdated "
+                     f"answer ({result['answers']} answer{'s' if result['answers'] > 1 else ''}).")
+    else:
+        lines.append(f"{result['source']}: no sent answer cites what you changed.")
+    for verb, entries in (("changed", result["changed"]), ("removed", result["removed"])):
+        for entry in entries:
+            lines.append(f"  {verb}: {entry['heading']}")
+            for answer in entry["answers"]:
+                lines.append(f"    {answer['customer']}: {answer['question']}  [{answer['answer_id']}]")
+            if not entry["answers"]:
+                lines.append("    (no sent answer cites it)")
+    for heading in result["added"]:
+        lines.append(f"  added: {heading}")
+    return "\n".join(lines)
 
 
 def sources(db) -> list[dict]:
@@ -194,6 +304,19 @@ def sources(db) -> list[dict]:
         "RETURN s.id AS id, collect({heading: p.heading, customers: customers}) AS cited",
     )
     cited_by_source = {row["id"]: row["cited"] for row in cited}
+    for row in _rows(  # customers whose last correction relies on a current passage
+        db,
+        "MATCH (c:Customer)<-[:GIVEN_TO]-(a:Answer)<-[:CORRECTS]-(k:Correction)-[:BASED_ON]->"
+        "(p:Passage {current: true})-[:FROM]->(s:Source) "
+        "WHERE k.status IN ['draft', 'sent'] AND a.status IN ['pending', 'corrected'] "
+        "RETURN DISTINCT s.id AS id, p.heading AS heading, c.name AS customer",
+    ):
+        entries = cited_by_source.setdefault(row["id"], [])
+        entry = next((e for e in entries if e["heading"] == row["heading"]), None)
+        if entry is None:
+            entries.append({"heading": row["heading"], "customers": [row["customer"]]})
+        elif row["customer"] not in entry["customers"]:
+            entry["customers"].append(row["customer"])
     for row in rows:
         body = "".join(f"\n## {p['heading']}\n\n{p['text']}\n" for p in row.pop("passages") if p["heading"])
         row["markdown"] = f"# {row['title']}\n{body}"
@@ -291,43 +414,145 @@ def record_answer(db, customer: str, question: str, answer: str, passage_ids: li
 
 
 def stale_answers(db) -> list[dict]:
-    """Answers whose cited passages changed, with what changed and who received them."""
-    return _rows(
+    """Answers to review: what the customer was last told, and what changed underneath.
+
+    What a customer currently believes is the last correction they received, or the
+    original answer if none was sent. `changes` lists the passages that belief rests on
+    and that are no longer current.
+    """
+    rows = _rows(
         db,
         "MATCH (c:Customer)-[:ASKED]->(q:Question)<-[:ANSWERS]-(a:Answer {status: 'stale'}) "
-        "MATCH (a)-[:CITES]->(old:Passage {current: false})-[:FROM]->(s:Source) "
-        "OPTIONAL MATCH (old)-[:SUPERSEDED_BY*]->(new:Passage {current: true}) "
+        "OPTIONAL MATCH (k:Correction {status: 'sent'})-[:CORRECTS]->(a) "
+        "WITH c, q, a, k ORDER BY k.created_at DESC "
+        "WITH c, q, a, head(collect({id: k.id, text: k.text})) AS last "
         "RETURN a.id AS answer_id, c.name AS customer, q.text AS question, a.text AS answer, "
-        "collect({source: s.title, heading: old.heading, old_text: old.text, "
-        "new_passage_id: new.id, new_text: new.text}) AS changes "
-        "ORDER BY answer_id",
+        "last.id AS correction_id, last.text AS correction ORDER BY answer_id",
     )
+    for row in rows:
+        correction_id = row.pop("correction_id")
+        if correction_id:
+            basis = "MATCH (:Correction {id: $id})-[:BASED_ON]->(p:Passage)"
+        else:
+            basis = "MATCH (:Answer {id: $id})-[:CITES]->(p:Passage)"
+        passages = _rows(
+            db,
+            basis + "-[:FROM]->(s:Source) "
+            "OPTIONAL MATCH (p)-[:SUPERSEDED_BY*]->(new:Passage {current: true}) "
+            "RETURN p.id AS id, p.key AS key, p.version AS version, p.current AS current, "
+            "s.title AS source, p.heading AS heading, "
+            "p.text AS old_text, new.id AS new_passage_id, new.text AS new_text ORDER BY id",
+            {"id": correction_id or row["answer_id"]},
+        )
+        latest: dict[str, dict] = {}  # a confirmed answer also cites the newer versions
+        for p in passages:
+            if p["version"] >= latest.get(p["key"], p)["version"]:
+                latest[p["key"]] = p
+        row["changes"] = [
+            {key: p[key] for key in ("source", "heading", "old_text", "new_passage_id", "new_text")}
+            for p in latest.values()
+            if not p["current"]
+        ]
+    return rows
 
 
-def save_correction(db, answer_id: str, text: str, passage_ids: list[str]) -> str:
-    """Attach a draft correction to a stale answer. Returns the correction id."""
+def _stale(db, answer_id: str) -> dict:
+    for row in stale_answers(db):
+        if row["answer_id"] == answer_id:
+            return row
+    raise ValueError(f"{answer_id!r} is not a stale answer")
+
+
+def confirm_answer(db, answer_id: str, reason: str) -> str:
+    """The change does not affect what the customer was told: clear the flag, keep the reason.
+
+    The answer (or the correction the customer last received) now also points at the new
+    version of each changed passage, so the next revision is checked against it again.
+    """
+    row = _stale(db, answer_id)
+    new_ids = [c["new_passage_id"] for c in row["changes"] if c["new_passage_id"]]
+    if row["correction"]:
+        status = "corrected"
+        db.execute(
+            "MATCH (k:Correction {status: 'sent'})-[:CORRECTS]->(:Answer {id: $aid}) "
+            "WITH k ORDER BY k.created_at DESC LIMIT 1 "
+            "MATCH (p:Passage) WHERE p.id IN $ids CREATE (k)-[:BASED_ON]->(p)",
+            {"aid": answer_id, "ids": new_ids},
+        )
+    else:
+        status = "valid"
+        db.execute(
+            "MATCH (a:Answer {id: $aid}) MATCH (p:Passage) WHERE p.id IN $ids "
+            "CREATE (a)-[:CITES]->(p)",
+            {"aid": answer_id, "ids": new_ids},
+        )
+    db.execute("MATCH (a:Answer {id: $aid}) SET a.status = $status, a.note = $note",
+               {"aid": answer_id, "status": status, "note": reason})
+    return status
+
+
+def save_correction(db, answer_id: str, text: str, passage_ids: list[str], reason: str = "") -> str:
+    """Attach a draft correction to a stale answer. A human approves or rejects it.
+
+    Returns the correction id. If the customer already received a correction, the new
+    one is chained to it with SUPERSEDES.
+    """
     ids = _require_current(db, passage_ids)
-    if not _rows(db, "MATCH (a:Answer {id: $id, status: 'stale'}) RETURN a.id AS id", {"id": answer_id}):
-        raise ValueError(f"{answer_id!r} is not a stale answer")
+    _stale(db, answer_id)
     correction_id = "cor-" + uuid4().hex[:8]
     db.execute(
-        "MATCH (a:Answer {id: $aid}) SET a.status = 'corrected' "
-        "CREATE (k:Correction {id: $kid, text: $text, status: 'draft', "
+        "MATCH (a:Answer {id: $aid}) SET a.status = 'pending' "
+        "CREATE (k:Correction {id: $kid, text: $text, reason: $reason, status: 'draft', "
         "created_at: toString(datetime())})-[:CORRECTS]->(a) "
         "WITH k MATCH (p:Passage) WHERE p.id IN $ids CREATE (k)-[:BASED_ON]->(p)",
-        {"aid": answer_id, "kid": correction_id, "text": text, "ids": ids},
+        {"aid": answer_id, "kid": correction_id, "text": text, "reason": reason, "ids": ids},
+    )
+    db.execute(
+        "MATCH (old:Correction {status: 'sent'})-[:CORRECTS]->(:Answer {id: $aid}) "
+        "WITH old ORDER BY old.created_at DESC LIMIT 1 "
+        "MATCH (k:Correction {id: $kid}) CREATE (k)-[:SUPERSEDES]->(old)",
+        {"aid": answer_id, "kid": correction_id},
     )
     return correction_id
 
 
+def _decide(db, correction_id: str, correction_status: str, answer_status: str) -> str:
+    done = _rows(
+        db,
+        "MATCH (k:Correction {id: $id, status: 'draft'})-[:CORRECTS]->(a:Answer) "
+        "SET k.status = $k, k.decided_at = toString(datetime()), a.status = $a "
+        "RETURN a.id AS id",
+        {"id": correction_id, "k": correction_status, "a": answer_status},
+    )
+    if not done:
+        raise ValueError(f"{correction_id!r} is not a draft correction")
+    return done[0]["id"]
+
+
+def approve_correction(db, correction_id: str) -> str:
+    """A human approved the draft: it is sent, the answer is corrected. Returns the answer id."""
+    return _decide(db, correction_id, "sent", "corrected")
+
+
+def reject_correction(db, correction_id: str) -> str:
+    """A human rejected the draft: the answer goes back to the review queue."""
+    return _decide(db, correction_id, "rejected", "stale")
+
+
 def overview(db) -> list[dict]:
-    """One row per answer: who, what, status, cited passages, correction if any."""
-    return _rows(
+    """One row per answer: who, what, status, cited passages, review note, corrections."""
+    rows = _rows(
         db,
         "MATCH (c:Customer)-[:ASKED]->(q:Question)<-[:ANSWERS]-(a:Answer) "
         "OPTIONAL MATCH (a)-[:CITES]->(p:Passage) "
         "WITH c, q, a, collect(p.id) AS cites "
         "OPTIONAL MATCH (k:Correction)-[:CORRECTS]->(a) "
-        "RETURN a.id AS answer_id, a.status AS status, c.name AS customer, "
-        "q.text AS question, cites, k.text AS correction ORDER BY a.created_at",
+        "WITH c, q, a, cites, k ORDER BY k.created_at "
+        "RETURN a.id AS answer_id, a.status AS status, a.note AS note, c.name AS customer, "
+        "q.text AS question, cites, a.created_at AS created_at, "
+        "collect({id: k.id, text: k.text, status: k.status, reason: k.reason}) AS corrections "
+        "ORDER BY created_at",
     )
+    for row in rows:
+        row["corrections"] = [k for k in row["corrections"] if k["id"]]
+    return rows

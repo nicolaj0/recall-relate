@@ -1,4 +1,4 @@
-"""The two agent loops: answering with provenance, and correcting stale answers.
+"""The two agent loops: answering with provenance, and reviewing stale answers.
 
 Claude drives its own tool calls (Anthropic tool runner); the tools read and write
 the local Relate graph, so the loop runs on this machine.
@@ -34,14 +34,25 @@ cover the question, say so plainly and do not call record_answer. Your final mes
 sent to the customer as is: keep it short and friendly, with no passage ids in it."""
 
 REVIEW_SYSTEM = """You maintain the answers Nimbus Mobile already sent to customers.
-Some knowledge-base passages changed after answers citing them were sent.
-list_stale_answers returns each affected answer with the old and new passage text.
-For each one, decide what the customer was told that is no longer true and write a short
-correction message addressed to that customer: what changed, and what it means for the
-question they asked. Then store it with save_correction, citing the new passage ids it
-relies on. If a passage was removed with no replacement, say the earlier information no
-longer applies and cite another current passage found with search_passages. Process every
-stale answer, then reply with a one-line summary per customer."""
+Some knowledge-base passages changed after answers relying on them were sent.
+list_stale_answers returns each affected answer: the question, what the customer was last
+told (`correction` if they already received one, otherwise `answer`), and the old and new
+text of each changed passage.
+
+A changed passage does not always make the answer wrong. For each answer, compare what
+the customer was told with what actually changed, then do exactly one of:
+- confirm_still_valid, when nothing the customer was told is contradicted by the new text
+  and the change adds nothing they need for the question they asked. Do not bother a
+  customer about a change that does not concern their question.
+- save_correction, when something they were told is no longer true or is now incomplete
+  in a way that matters for their question. Write a short message addressed to that
+  customer: what changed and what it means for them. Cite the new passage ids it relies
+  on. If a passage was removed with no replacement, say the earlier information no longer
+  applies and cite another current passage found with search_passages.
+Give a one-sentence reason in both cases; a human reads it before approving. Corrections
+are drafts: a human approves them before they are sent. Process every stale answer, then
+reply with one line per customer: confirmed or correction drafted, and why. Plain text,
+no markdown."""
 
 
 def _run(client: anthropic.Anthropic, system: str, prompt: str, tools: list) -> str:
@@ -107,26 +118,40 @@ def answer_question(db, customer: str, question: str, client: anthropic.Anthropi
 def review_stale_answers(db, client: anthropic.Anthropic | None = None) -> str:
     @beta_tool
     def list_stale_answers() -> str:
-        """List sent answers whose cited passages changed, with old and new text."""
+        """List sent answers resting on passages that changed, with old and new text."""
         return json.dumps(graph.stale_answers(db))
 
     @beta_tool
-    def save_correction(answer_id: str, correction: str, passage_ids: list[str]) -> str:
-        """Store the correction message for one stale answer.
+    def confirm_still_valid(answer_id: str, reason: str) -> str:
+        """Clear the stale flag: the change does not affect what this customer was told.
+
+        Args:
+            answer_id: Id of the stale answer.
+            reason: One sentence saying why the change does not affect it.
+        """
+        try:
+            return "confirmed, status " + graph.confirm_answer(db, answer_id, reason)
+        except ValueError as error:
+            return f"error: {error}"
+
+    @beta_tool
+    def save_correction(answer_id: str, correction: str, reason: str, passage_ids: list[str]) -> str:
+        """Store a draft correction message for one stale answer, for human approval.
 
         Args:
             answer_id: Id of the stale answer being corrected.
             correction: The message to send to the customer.
+            reason: One sentence saying what the customer was told that is no longer true.
             passage_ids: Ids of the current passages the correction relies on.
         """
         try:
-            return "saved as " + graph.save_correction(db, answer_id, correction, passage_ids)
+            return "draft saved as " + graph.save_correction(db, answer_id, correction, passage_ids, reason)
         except ValueError as error:
             return f"error: {error}"
 
     return _run(
         client or anthropic.Anthropic(),
         REVIEW_SYSTEM,
-        "The knowledge base was just updated. Correct the answers it made stale.",
-        [list_stale_answers, save_correction, _search_tool(db)],
+        "The knowledge base was just updated. Review the answers it made stale.",
+        [list_stale_answers, confirm_still_valid, save_correction, _search_tool(db)],
     )

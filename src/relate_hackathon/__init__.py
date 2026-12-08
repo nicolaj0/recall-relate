@@ -16,11 +16,17 @@ def main() -> None:
     load = commands.add_parser("load", help="load or revise sources from markdown files")
     load.add_argument("files", nargs="+", type=Path, help="one file per source; the file name is the source id")
 
+    preview = commands.add_parser("impact", help="show which sent answers a revision would break, without publishing it")
+    preview.add_argument("files", nargs="+", type=Path, help="revised markdown; the file name is the source id")
+
     ask = commands.add_parser("ask", help="answer a customer question and record its provenance")
     ask.add_argument("--customer", required=True)
     ask.add_argument("question")
 
-    commands.add_parser("review", help="draft corrections for answers made stale by a revision")
+    commands.add_parser("review", help="review answers made stale by a revision: confirm them or draft corrections")
+    for name, text in (("approve", "approve a draft correction: it is sent to the customer"),
+                       ("reject", "reject a draft correction: the answer goes back to review")):
+        commands.add_parser(name, help=text).add_argument("correction_id")
     commands.add_parser("status", help="show every answer, its status and its citations")
 
     snap = commands.add_parser("snapshot", help="save the current graph, to compare against later")
@@ -44,6 +50,9 @@ def main() -> None:
             for file in args.files:
                 result = graph.upsert_source(db, file.stem, file.read_text(encoding="utf-8"))
                 print(json.dumps(result, indent=2))
+        elif args.command == "impact":
+            for file in args.files:
+                print(graph.format_impact(graph.impact(db, file.stem, file.read_text(encoding="utf-8"))))
         elif args.command == "ask":
             from .agent import answer_question
 
@@ -52,6 +61,9 @@ def main() -> None:
             from .agent import review_stale_answers
 
             print(review_stale_answers(db))
+        elif args.command in ("approve", "reject"):
+            decide = graph.approve_correction if args.command == "approve" else graph.reject_correction
+            print(f"{args.command}: answer {decide(db, args.correction_id)}")
         elif args.command == "search":
             for hit in graph.search_passages(db, args.query):
                 found_by = " + ".join(hit["matched"])
@@ -79,7 +91,9 @@ def main() -> None:
             for row in graph.overview(db):
                 print(f"[{row['status']:9}] {row['answer_id']}  {row['customer']}: {row['question']}")
                 print(f"            cites {', '.join(row['cites'])}")
-                if row["correction"]:
-                    print(f"            correction: {row['correction']}")
+                if row["note"]:
+                    print(f"            still valid: {row['note']}")
+                for k in row["corrections"]:
+                    print(f"            correction {k['id']} [{k['status']}]: {k['text']}")
     finally:
         db.close()

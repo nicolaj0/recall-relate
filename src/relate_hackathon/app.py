@@ -47,13 +47,22 @@ def serve(db, port: int = 8000) -> None:
             state["before"] = before
         return result
 
+    def api_impact(body):  # read-only preview of api_revise
+        return graph.impact(db, body["source_id"], body["markdown"])
+
     def api_review(_body):
         from .agent import review_stale_answers
 
         if not graph.stale_answers(db):
-            return {"summary": "Nothing to correct: no answer already sent cites a passage that "
+            return {"summary": "Nothing to review: no answer already sent relies on a passage that "
                                "changed. Edit a section listed under \"Cited by sent answers\"."}
         return {"summary": review_stale_answers(db)}
+
+    def api_approve(body):
+        return {"answer_id": graph.approve_correction(db, body["correction_id"])}
+
+    def api_reject(body):
+        return {"answer_id": graph.reject_correction(db, body["correction_id"])}
 
     def api_reset(_body):
         graph.reset(db)
@@ -62,7 +71,8 @@ def serve(db, port: int = 8000) -> None:
         return {"ok": True}
 
     routes = {"/api/state": api_state, "/api/ask": api_ask, "/api/revise": api_revise,
-              "/api/review": api_review, "/api/reset": api_reset}
+              "/api/review": api_review, "/api/reset": api_reset,
+              "/api/approve": api_approve, "/api/reject": api_reject, "/api/impact": api_impact}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, content_type: str, body: str) -> None:
@@ -126,10 +136,10 @@ PAGE = r"""<!doctype html>
 <title>Recall demo</title>
 <style>
   :root { --bg:#f7f7f5; --panel:#fff; --ink:#1c1d1f; --muted:#6b6f76; --line:#c9ccd1;
-          --accent:#1d5fbf; --stale:#b3261e; --valid:#1f7a4d; --corrected:#1d5fbf; --field:#fff; }
+          --accent:#1d5fbf; --stale:#b3261e; --valid:#1f7a4d; --corrected:#1d5fbf; --pending:#9a5b00; --field:#fff; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#17181a; --panel:#1f2023; --ink:#ececec; --muted:#9a9ea6; --line:#4a4d53;
-            --accent:#8ab4f8; --stale:#ff8a80; --valid:#5fcf94; --corrected:#8ab4f8; --field:#17181a; }
+            --accent:#8ab4f8; --stale:#ff8a80; --valid:#5fcf94; --corrected:#8ab4f8; --pending:#f2b955; --field:#17181a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
@@ -150,6 +160,11 @@ PAGE = r"""<!doctype html>
            background: var(--ink); color: var(--bg); cursor: pointer; }
   button.quiet { background: transparent; color: var(--muted); border-color: var(--line); padding: 3px 9px; font-size: 12px; }
   button:disabled { opacity: .5; cursor: wait; }
+  button.alt { background: transparent; color: var(--ink); }
+  #impact-out b { display: block; }
+  #impact-out b.warn { color: var(--stale); } #impact-out b.safe { color: var(--valid); }
+  #impact-out .passage { margin-top: 6px; font-weight: 650; }
+  #impact-out .who { padding-left: 10px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .out { margin: 10px 0 0; padding: 9px 11px; border-left: 3px solid var(--accent);
          background: var(--bg); border-radius: 0 6px 6px 0; white-space: pre-wrap; }
@@ -169,10 +184,14 @@ PAGE = r"""<!doctype html>
   .badge.cited { border-color: var(--valid); color: var(--valid); }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
   li { border-left: 3px solid var(--line); padding-left: 9px; }
-  li.valid { border-color: var(--valid); } li.stale { border-color: var(--stale); } li.corrected { border-color: var(--corrected); }
+  li.valid { border-color: var(--valid); } li.stale { border-color: var(--stale); } li.corrected { border-color: var(--corrected); } li.pending { border-color: var(--pending); }
   .tag { font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
-  .valid .tag { color: var(--valid); } .stale .tag { color: var(--stale); } .corrected .tag { color: var(--corrected); }
+  .valid .tag { color: var(--valid); } .stale .tag { color: var(--stale); } .corrected .tag { color: var(--corrected); } .pending .tag { color: var(--pending); }
   .who { color: var(--muted); } .fix { margin-top: 4px; font-style: italic; }
+  .fix.off { opacity: .55; text-decoration: line-through; }
+  .why { margin-top: 2px; color: var(--muted); font-size: 12.5px; }
+  .decide { display: flex; gap: 6px; margin-top: 6px; }
+  .decide button { padding: 3px 11px; font-size: 12.5px; }
   @media (max-width: 820px) { main { grid-template-columns: 1fr; height: auto; } iframe { height: 80vh; } }
 </style>
 </head>
@@ -197,12 +216,15 @@ PAGE = r"""<!doctype html>
       <p class="hint" id="cited"></p>
       <textarea id="markdown" spellcheck="false" aria-label="Source text"></textarea>
       <button id="revise">Publish revision</button>
+      <button id="impact" class="alt" title="Show which sent answers this revision would make outdated, without publishing it">Preview impact</button>
+      <div class="out" id="impact-out"></div>
       <p class="out" id="revise-out"></p>
     </section>
 
     <section>
-      <h2>3 &middot; THE AGENT CORRECTS ITSELF</h2>
-      <button id="review">Draft corrections for stale answers</button>
+      <h2>3 &middot; THE AGENT REVIEWS WHAT IT SAID</h2>
+      <p class="hint">For each stale answer the agent decides: still valid, or a draft correction for you to approve.</p>
+      <button id="review">Review stale answers</button>
       <p class="out" id="review-out"></p>
     </section>
 
@@ -219,6 +241,7 @@ const EXAMPLES = [
   ["Bob Durand", "On which day of the month am I billed?"],
   ["Chloe Petit", "How much does mobile data cost in Japan?"],
   ["Dana Roy", "I'm relocating and want to stop my subscription. How long will I keep paying?"],
+  ["Emma Leroy", "Will I pay extra to use my mobile data in Spain?"],
 ];
 const $ = id => document.getElementById(id);
 let sources = [];
@@ -246,7 +269,21 @@ async function refresh(view = "after") {
     const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; li.append(d); };
     add("tag", a.status);
     add("who", `${a.customer}: ${a.question}`);
-    if (a.correction) add("fix", "Correction: " + a.correction);
+    if (a.note && a.status !== "stale") add("why", "Agent: still valid. " + a.note);
+    for (const k of a.corrections) {
+      const off = k.status === "rejected" || k.status === "obsolete";
+      add("fix" + (off ? " off" : ""), `Correction (${k.status}): ${k.text}`);
+      if (k.reason && !off) add("why", "Agent: " + k.reason);
+      if (k.status === "draft") {
+        const box = document.createElement("div"); box.className = "decide";
+        for (const [label, path, cls] of [["Approve and send", "/api/approve", ""], ["Reject", "/api/reject", "quiet"]]) {
+          const b = document.createElement("button"); b.textContent = label; b.className = cls;
+          b.onclick = () => run(b, "review-out", "", async () => { await call(path, {correction_id: k.id}); await refresh("after"); });
+          box.append(b);
+        }
+        li.append(box);
+      }
+    }
     return li;
   }));
   if (!state.answers.length) $("answers").textContent = "No answer yet.";
@@ -319,7 +356,33 @@ $("revise").onclick = () => run($("revise"), "revise-out", "Publishing…", asyn
   await refresh("after");
 });
 
-$("review").onclick = () => run($("review"), "review-out", "The agent is reading what changed…", async () => {
+// Read-only: which sent answers would this revision break? Nothing is published.
+$("impact").onclick = () => run($("impact"), "impact-out", "Tracing citations…", async () => {
+  const r = await call("/api/impact", {source_id: $("source").value, markdown: $("markdown").value});
+  const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+  const box = $("impact-out");
+  box.classList.remove("err");
+  box.replaceChildren();
+  const touched = r.changed.length + r.removed.length + r.added.length;
+  const n = r.customers.length;
+  if (!touched) { box.append(make("b", "", "Nothing would change in this source.")); return; }
+  box.append(n
+    ? make("b", "warn", `${n} customer${n > 1 ? "s" : ""} would hold an outdated answer`)
+    : make("b", "safe", "No sent answer cites what you changed"));
+  for (const [verb, entries] of [["changed", r.changed], ["removed", r.removed]]) {
+    for (const entry of entries) {
+      box.append(make("div", "passage", `${entry.heading} (${verb})`));
+      for (const a of entry.answers) box.append(make("div", "who", `${a.customer}: ${a.question}`));
+      if (!entry.answers.length) box.append(make("div", "who", "No sent answer cites it."));
+    }
+  }
+  if (r.added.length) box.append(make("div", "who", "New: " + r.added.join(", ")));
+});
+// A preview describes the text as it was when asked: drop it once the context moves on.
+for (const [id, event] of [["source", "change"], ["revise", "click"], ["reset", "click"]])
+  $(id).addEventListener(event, () => show("impact-out", ""));
+
+$("review").onclick = () => run($("review"), "review-out", "The agent is comparing what it said with what changed…", async () => {
   const {summary} = await call("/api/review", {});
   show("review-out", summary);
   await refresh("after");

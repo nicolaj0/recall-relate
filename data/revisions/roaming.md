@@ -4,6 +4,8 @@
 
 Calls, texts and mobile data work in every European Union country at no extra cost, up
 to 15 GB of data per month. Beyond 15 GB, data is billed 2 EUR per GB.
+The same conditions
+now also apply in Norway, Iceland and Liechtenstein.
 
 ## Roaming outside the European Union
 

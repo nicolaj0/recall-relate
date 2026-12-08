@@ -39,6 +39,7 @@ TEMPLATE = r"""<!doctype html>
     --valid: #1f7a4d; --valid-bg: #e4f4ea;
     --stale: #b3261e; --stale-bg: #fbe6e4;
     --corrected: #1d5fbf; --corrected-bg: #e3edfb;
+    --pending: #9a5b00; --pending-bg: #fbf0d9;
     --correction: #6b3fa0; --correction-bg: #efe7f8;
     --outdated-bg: #ececec;
   }
@@ -49,6 +50,7 @@ TEMPLATE = r"""<!doctype html>
       --valid: #5fcf94; --valid-bg: #173326;
       --stale: #ff8a80; --stale-bg: #3d1c1a;
       --corrected: #8ab4f8; --corrected-bg: #1a2a44;
+      --pending: #f2b955; --pending-bg: #3a2c10;
       --correction: #c9a6f5; --correction-bg: #2c2140;
       --outdated-bg: #2a2b2e;
     }
@@ -72,6 +74,7 @@ TEMPLATE = r"""<!doctype html>
   .col { fill: var(--muted); font-size: 11px; letter-spacing: .08em; font-weight: 600; }
   .edge { fill: none; stroke: var(--line); stroke-width: 1.4; transition: opacity .45s, stroke .45s; }
   .edge.SUPERSEDED_BY { stroke: var(--muted); stroke-dasharray: 5 4; }
+  .edge.SUPERSEDES { stroke: var(--correction); stroke-dasharray: 5 4; }
   .edge.CORRECTS, .edge.BASED_ON { stroke: var(--correction); stroke-dasharray: 2 4; }
   .edge.broken { stroke: var(--stale); stroke-width: 2.2; }
   .node { cursor: pointer; transition: opacity .45s; }
@@ -84,6 +87,10 @@ TEMPLATE = r"""<!doctype html>
   .node.stale .cap { fill: var(--stale); }
   .node.corrected rect { fill: var(--corrected-bg); stroke: var(--corrected); }
   .node.corrected .cap { fill: var(--corrected); }
+  .node.pending rect { fill: var(--pending-bg); stroke: var(--pending); stroke-width: 2.2; }
+  .node.pending .cap { fill: var(--pending); }
+  .node.dropped rect { fill: var(--outdated-bg); stroke-dasharray: 5 4; }
+  .node.dropped .lbl { fill: var(--muted); text-decoration: line-through; }
   .node.Correction rect { fill: var(--correction-bg); stroke: var(--correction); }
   .node.Correction .cap { fill: var(--correction); }
   .node.outdated rect { fill: var(--outdated-bg); stroke-dasharray: 5 4; }
@@ -106,7 +113,8 @@ TEMPLATE = r"""<!doctype html>
 </header>
 <div class="legend">
   <span><i style="background:var(--valid-bg);border-color:var(--valid)"></i>valid answer</span>
-  <span><i style="background:var(--stale-bg);border-color:var(--stale)"></i>stale answer (cites a changed passage)</span>
+  <span><i style="background:var(--stale-bg);border-color:var(--stale)"></i>stale answer (a passage it rests on changed)</span>
+  <span><i style="background:var(--pending-bg);border-color:var(--pending)"></i>draft correction awaiting approval</span>
   <span><i style="background:var(--corrected-bg);border-color:var(--corrected)"></i>corrected answer</span>
   <span><i style="background:var(--correction-bg);border-color:var(--correction)"></i>correction</span>
   <span><i style="background:var(--outdated-bg);border-color:var(--node-border);border-style:dashed"></i>outdated passage</span>
@@ -188,7 +196,8 @@ const describe = n => {
     case "Customer": return {cap: "CUSTOMER", text: p.name, cls: ""};
     case "Question": return {cap: "QUESTION", text: p.text, cls: ""};
     case "Answer": return {cap: "ANSWER · " + p.status, text: p.text, cls: p.status};
-    case "Correction": return {cap: "CORRECTION · " + p.status, text: p.text, cls: ""};
+    case "Correction": return {cap: "CORRECTION · " + p.status, text: p.text,
+                               cls: p.status === "rejected" || p.status === "obsolete" ? "dropped" : ""};
     case "Passage": return {cap: "PASSAGE v" + p.version + " · " + (p.current ? "current" : "outdated"),
                             text: p.heading, full: p.heading + " — " + p.text, cls: p.current ? "" : "outdated"};
     default: return {cap: "SOURCE · v" + p.version, text: p.title, cls: ""};
@@ -229,7 +238,7 @@ function draw() {
   for (const n of state.nodes.values()) if (n.label === "Answer") counts[n.props.status] = (counts[n.props.status] || 0) + 1;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   document.getElementById("summary").textContent = total
-    ? `${total} answer${total > 1 ? "s" : ""}: ` + ["valid", "stale", "corrected"].filter(s => counts[s]).map(s => `${counts[s]} ${s}`).join(", ")
+    ? `${total} answer${total > 1 ? "s" : ""}: ` + ["valid", "stale", "pending", "corrected"].filter(s => counts[s]).map(s => `${counts[s]} ${s}`).join(", ")
     : "no answers yet";
   for (const b of document.querySelectorAll("#toggle button")) b.setAttribute("aria-pressed", b.dataset.state === current);
   const chosen = selected && state.nodes.get(selected);

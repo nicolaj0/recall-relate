@@ -5,7 +5,8 @@ A support agent that knows which of its past answers became wrong.
 A RAG agent forgets where its answers came from. Recall keeps every answer linked, in a
 [Relate](https://relatedb.ai/) graph, to the exact passages it cited and to the customer
 who received it. When a source is revised, one traversal finds the answers that are now
-wrong and who must be told, and the agent drafts the corrections.
+at risk and who received them. The agent then reviews each one: it either confirms the
+answer still holds, or drafts a correction that a human approves before it is sent.
 
 All data in this repository is fictional (Nimbus Mobile does not exist).
 
@@ -16,7 +17,14 @@ All data in this repository is fictional (Nimbus Mobile does not exist).
 (Answer)-[:GIVEN_TO]->(Customer)
 (Passage v1)-[:SUPERSEDED_BY]->(Passage v2)
 (Correction)-[:CORRECTS]->(Answer)      (Correction)-[:BASED_ON]->(Passage)
+(Correction 2)-[:SUPERSEDES]->(Correction 1)
 ```
+
+An answer is `valid`, then `stale` when a passage it rests on changes. After review it is
+`valid` again (with the agent's reason), or `pending` while a draft correction waits for
+approval, then `corrected`. A correction is tracked like an answer: if the passage it
+relies on changes again, the answer becomes stale again and the next correction is
+chained to the previous one.
 
 A revision only creates a new version of the passages whose text changed, so an answer
 citing an untouched section of the same document is left alone.
@@ -51,10 +59,19 @@ uv run --env-file .env recall serve
 
 Open http://127.0.0.1:8000. The page plays the whole story next to the live graph:
 
-1. **A customer asks** - pick Alice, Bob or Chloe (or type your own) and let the agent answer.
+1. **A customer asks** - pick Alice, Bob, Chloe, Dana or Emma (or type your own) and let
+   the agent answer.
 2. **The knowledge base changes** - edit a source, for instance the notice period or the
    Travel Pass price, and publish. Answers citing a changed passage turn red.
-3. **The agent corrects itself** - it reads what changed and drafts a correction per customer.
+   "Preview impact" shows, before publishing, which customers would hold an outdated
+   answer. It is a pure graph traversal: no LLM call, nothing written.
+3. **The agent reviews what it said** - for each stale answer it compares what the customer
+   was told with what changed, then confirms the answer or drafts a correction, with its
+   reason. You approve or reject each draft; a rejected one goes back to the agent.
+
+To see the agent decline to bother a customer: ask Emma's question (data in Spain), then
+publish `data/revisions/roaming.md`. Her answer cites a passage that changed, but only to
+add three countries, so the agent confirms it.
 
 "Reset demo" empties the graph and reloads the original knowledge base.
 
@@ -69,18 +86,22 @@ uv run recall status
 
 uv run recall snapshot before.json
 
+# Read-only preview: who received an answer citing what this revision changes?
+uv run recall impact data/revisions/cancellation.md data/revisions/roaming.md
+
 # The knowledge base changes: notice period 30 -> 14 days, Travel Pass 4 -> 6 EUR.
 uv run recall load data/revisions/cancellation.md data/revisions/roaming.md
 uv run recall viz graph.html --before before.json --open
 uv run recall review
-uv run recall status
+uv run recall status                  # lists the draft corrections with their ids
+uv run recall approve <correction-id> # or: recall reject <correction-id>
 ```
 
 `recall viz` writes a standalone HTML page of the graph. With `--before`, a toggle
 switches between the graph before and after the revision: stale answers turn red, along
 with the citation that broke, and each outdated passage sits next to its new version.
 
-Alice and Chloe get a correction; Bob's answer cites an unchanged source and stays valid.
+Alice and Chloe get a draft correction; Bob's answer cites an unchanged source and stays valid.
 
 The graph is a single file, `recall.rl`. Inspect it with the Relate CLI:
 
