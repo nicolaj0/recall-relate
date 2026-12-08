@@ -30,7 +30,15 @@ def serve(db, port: int = 8000) -> None:
         customer, question = body["customer"].strip(), body["question"].strip()
         if not customer or not question:
             raise ValueError("customer and question are required")
-        return {"answer": answer_question(db, customer, question)}
+        trace: dict = {}
+        answer = answer_question(db, customer, question, trace=trace)
+        for search in trace["searches"]:  # the page needs neither the full text nor the ids
+            search["hits"] = [
+                {"heading": h["heading"], "source": h["source"], "matched": h["matched"],
+                 "cited": h["passage_id"] in trace["cited"]}
+                for h in search["hits"]
+            ]
+        return {"answer": answer, "searches": trace["searches"]}
 
     def api_revise(body):
         before = viz.snapshot(db)
@@ -148,6 +156,17 @@ PAGE = r"""<!doctype html>
   .out.err { border-color: var(--stale); color: var(--stale); }
   .out:empty { display: none; }
   .hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
+  #trace:empty { display: none; }
+  #trace { margin-top: 10px; font-size: 12.5px; }
+  #trace h3 { font-size: 11px; letter-spacing: .07em; color: var(--muted); margin: 0 0 6px; }
+  #trace .query { margin: 8px 0 4px; color: var(--muted); }
+  #trace .hit { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+  #trace .hit.unused { opacity: .55; }
+  #trace .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 10px; font-weight: 650; letter-spacing: .04em; padding: 1px 6px;
+           border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .badge.vector { border-color: var(--accent); color: var(--accent); }
+  .badge.cited { border-color: var(--valid); color: var(--valid); }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
   li { border-left: 3px solid var(--line); padding-left: 9px; }
   li.valid { border-color: var(--valid); } li.stale { border-color: var(--stale); } li.corrected { border-color: var(--corrected); }
@@ -169,6 +188,7 @@ PAGE = r"""<!doctype html>
       <textarea id="question" rows="2" placeholder="Question" aria-label="Question"></textarea>
       <button id="ask">Answer</button>
       <p class="out" id="ask-out"></p>
+      <div id="trace"></div>
     </section>
 
     <section>
@@ -198,6 +218,7 @@ const EXAMPLES = [
   ["Alice Martin", "If I cancel today, when does my plan stop?"],
   ["Bob Durand", "On which day of the month am I billed?"],
   ["Chloe Petit", "How much does mobile data cost in Japan?"],
+  ["Dana Roy", "I'm relocating and want to stop my subscription. How long will I keep paying?"],
 ];
 const $ = id => document.getElementById(id);
 let sources = [];
@@ -258,10 +279,33 @@ $("examples").replaceChildren(...EXAMPLES.map(([customer, question]) => {
 $("source").onchange = fillSource;
 
 $("ask").onclick = () => run($("ask"), "ask-out", "The agent is searching the knowledge base…", async () => {
-  const {answer} = await call("/api/ask", {customer: $("customer").value, question: $("question").value});
+  $("trace").replaceChildren();
+  const {answer, searches} = await call("/api/ask", {customer: $("customer").value, question: $("question").value});
   show("ask-out", answer);
+  showTrace(searches);
   await refresh("after");
 });
+
+// What the agent searched for, which index found each passage, and what it cited.
+function showTrace(searches) {
+  const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+  const box = $("trace");
+  box.replaceChildren();
+  if (!searches.length) return;
+  box.append(make("h3", "", "HOW THE AGENT FOUND IT"));
+  for (const search of searches) {
+    box.append(make("div", "query", `Searched: “${search.query}”`));
+    for (const hit of search.hits) {
+      const row = make("div", "hit" + (hit.cited ? "" : " unused"), "");
+      row.append(make("span", "name", hit.heading));
+      row.title = `${hit.source} — ${hit.heading}`;
+      if (hit.matched.includes("vector")) row.append(make("span", "badge vector", "meaning"));
+      if (hit.matched.includes("keyword")) row.append(make("span", "badge", "keywords"));
+      if (hit.cited) row.append(make("span", "badge cited", "cited"));
+      box.append(row);
+    }
+  }
+}
 
 $("revise").onclick = () => run($("revise"), "revise-out", "Publishing…", async () => {
   const r = await call("/api/revise", {source_id: $("source").value, markdown: $("markdown").value});
@@ -284,6 +328,7 @@ $("review").onclick = () => run($("review"), "review-out", "The agent is reading
 $("reset").onclick = () => run($("reset"), "ask-out", "", async () => {
   await call("/api/reset", {});
   ["ask-out", "revise-out", "review-out"].forEach(id => show(id, ""));
+  $("trace").replaceChildren();
   await refresh();
 });
 

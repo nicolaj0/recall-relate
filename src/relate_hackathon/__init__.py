@@ -31,6 +31,9 @@ def main() -> None:
     viz.add_argument("--before", type=Path, help="snapshot taken before a revision, for a before/after toggle")
     viz.add_argument("--open", action="store_true", help="open the page in the browser")
 
+    find = commands.add_parser("search", help="run the hybrid search alone and show which index found what")
+    find.add_argument("query")
+
     web = commands.add_parser("serve", help="run the interactive demo in the browser")
     web.add_argument("--port", type=int, default=8000)
 
@@ -49,6 +52,10 @@ def main() -> None:
             from .agent import review_stale_answers
 
             print(review_stale_answers(db))
+        elif args.command == "search":
+            for hit in graph.search_passages(db, args.query):
+                found_by = " + ".join(hit["matched"])
+                print(f"{hit['score']:.4f}  {found_by:16}  {hit['source']} / {hit['heading']}")
         elif args.command == "serve":
             from .app import serve
 

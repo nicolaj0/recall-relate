@@ -29,6 +29,10 @@ and a full-text index, merged by reciprocal rank fusion. "Stopping my subscripti
 the cancellation passages although it shares no word with them. Outdated passage versions
 stay in the graph but are never returned.
 
+`uv run recall search "Stopping my subscription"` runs the search alone and prints which
+index found each passage. In the browser demo, every answer shows what the agent searched
+for, which index matched each passage, and which passages it finally cited.
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`

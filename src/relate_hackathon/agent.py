@@ -57,7 +57,7 @@ def _run(client: anthropic.Anthropic, system: str, prompt: str, tools: list) -> 
     return "".join(block.text for block in message.content if block.type == "text").strip()
 
 
-def _search_tool(db):
+def _search_tool(db, trace: dict | None = None):
     @beta_tool
     def search_passages(query: str) -> str:
         """Search the current knowledge base. Returns passages with their ids.
@@ -65,12 +65,21 @@ def _search_tool(db):
         Args:
             query: What you are looking for, as a natural-language phrase or keywords.
         """
-        return json.dumps(graph.search_passages(db, query))
+        hits = graph.search_passages(db, query)
+        if trace is not None:
+            trace["searches"].append({"query": query, "hits": hits})
+        return json.dumps(hits)
 
     return search_passages
 
 
-def answer_question(db, customer: str, question: str, client: anthropic.Anthropic | None = None) -> str:
+def answer_question(db, customer: str, question: str, client: anthropic.Anthropic | None = None,
+                    trace: dict | None = None) -> str:
+    """Answer and record provenance. Pass `trace={}` to get back what the agent searched
+    for, what each index returned, and which passages it finally cited."""
+    if trace is not None:
+        trace.update(searches=[], cited=[])
+
     @beta_tool
     def record_answer(answer: str, passage_ids: list[str]) -> str:
         """Record the answer about to be sent, with the passages it relies on.
@@ -80,15 +89,18 @@ def answer_question(db, customer: str, question: str, client: anthropic.Anthropi
             passage_ids: Ids of the passages that support the answer.
         """
         try:
-            return "recorded as " + graph.record_answer(db, customer, question, answer, passage_ids)
+            answer_id = graph.record_answer(db, customer, question, answer, passage_ids)
         except ValueError as error:
             return f"error: {error}"
+        if trace is not None:
+            trace["cited"] = list(passage_ids)
+        return "recorded as " + answer_id
 
     return _run(
         client or anthropic.Anthropic(),
         ANSWER_SYSTEM,
         f"Customer: {customer}\nQuestion: {question}",
-        [_search_tool(db), record_answer],
+        [_search_tool(db, trace), record_answer],
     )
 
 
