@@ -172,3 +172,70 @@ def run(db, reset: bool = False, db_path: str | None = None, out=print) -> list[
             "\"MATCH (a:Answer)-[:CITES]->(p) RETURN a.status, p.id\"")
     out("Real agent, in the browser (needs ANTHROPIC_API_KEY): uv run recall serve")
     return graph.overview(db)
+
+
+# ---- `recall serve --mock`: the same pre-written texts behind the buttons of the web page.
+
+# What each pre-written review decision assumes the revision says. If the published text
+# says something else, the mock falls back to a correction quoting the new passage.
+_EXPECTS = {"Emma Leroy": "Norway", "Alice Martin": "14 days", "Chloe Petit": "6 EUR",
+            "Farid Benali": "6 EUR"}
+
+
+# Example customers of the web page that `recall demo` does not play.
+MOCK_ONLY = [
+    ("Dana Roy", "",
+     "Your cancellation takes effect 30 days after we receive your request, and you are billed "
+     "as usual during these 30 days.",
+     ["cancellation#notice-period"]),
+]
+_EXPECTS["Dana Roy"] = "14 days"
+REVIEW["Dana Roy"] = ("correct",
+                      "An update to what we told you: the notice period is now 14 days, not 30. You "
+                      "keep paying for 14 days after we receive your request.",
+                      "The notice period went from 30 to 14 days.", False)
+
+
+def _first_sentence(text: str) -> str:
+    return text.split(". ")[0].rstrip(".") + "."
+
+
+def mock_answer(db, customer: str, question: str, trace: dict) -> str:
+    """Stand-in for agent.answer_question: no LLM. The search is the real hybrid search;
+    the answer is pre-written for the demo customers, else the top passage's first sentence."""
+    hits = graph.search_passages(db, question)
+    if not hits:
+        raise ValueError("the knowledge base is empty: click Reset demo")
+    known = next((row for row in ANSWERS + MOCK_ONLY if row[0].lower() == customer.lower()), None)
+    if known:
+        text, cited = known[2], _current_ids(db, known[3])
+    else:
+        text, cited = _first_sentence(hits[0]["text"]), [hits[0]["passage_id"]]
+    graph.record_answer(db, customer, question, text, cited)
+    trace.update(searches=[{"query": question, "hits": hits}], cited=cited)
+    return text
+
+
+def mock_review(db) -> str:
+    """Stand-in for agent.review_stale_answers: pre-written decisions, drafts left to a human."""
+    lines = []
+    for row in graph.stale_answers(db):
+        moved = row["changes"] + row["related"]
+        targets = [c["new_passage_id"] for c in moved if c["new_passage_id"]]
+        new_text = " ".join(c["new_text"] or "" for c in moved)
+        decision = REVIEW.get(row["customer"])
+        if decision and _EXPECTS.get(row["customer"], "") not in new_text:
+            decision = None  # the revision is not the one the pre-written text was made for
+        if decision and decision[0] == "confirm":
+            graph.confirm_answer(db, row["answer_id"], decision[1])
+            lines.append(f"{row['customer']}: confirmed. {decision[1]}")
+        elif not targets:
+            lines.append(f"{row['customer']}: left stale, the passage was removed and nothing replaces it.")
+        else:
+            text, reason = (decision[1], decision[2]) if decision else (
+                "An update to what we told you: " + _first_sentence(moved[0]["new_text"]),
+                "The passage this answer rests on changed.")
+            graph.save_correction(db, row["answer_id"], text, targets, reason)
+            lines.append(f"{row['customer']}: correction drafted. {reason}")
+    return ("Mock review (pre-written decisions, no LLM call). I reviewed "
+            f"{len(lines)} stale answer{'s' if len(lines) != 1 else ''}.\n\n" + "\n\n".join(lines))

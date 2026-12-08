@@ -44,6 +44,8 @@ def main() -> None:
 
     web = commands.add_parser("serve", help="run the interactive demo in the browser")
     web.add_argument("--port", type=int, default=8000)
+    web.add_argument("--mock", action="store_true",
+                     help="pre-written answers and review decisions: no LLM call, no API key")
 
     demo = commands.add_parser("demo", help="play the whole story with pre-written answers: no API key needed")
     demo.add_argument("--reset", action="store_true", help="erase the store first if it is not empty")
@@ -90,7 +92,7 @@ def main() -> None:
         elif args.command == "serve":
             from .app import serve
 
-            serve(db, args.port)
+            serve(db, args.port, mock=args.mock)
         elif args.command == "demo":
             from .demo import run
 

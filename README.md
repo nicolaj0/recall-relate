@@ -93,6 +93,15 @@ revised, answers become stale, the review confirms one and corrects the others. 
 and review decisions are pre-written in this mode; everything else (versioning, impact,
 stale detection, the correction chain) is the real graph logic.
 
+The same pre-written texts behind the buttons of the web page, still without a key:
+
+```
+uv run recall serve --mock        # then open http://127.0.0.1:8000
+```
+
+Search, impact preview, versioning, the graph and the explorer are real in this mode; only
+the wording of the answers and the review decisions is pre-written (a badge says so).
+
 Useful read-only commands, none of which needs a key:
 
 ```

@@ -18,7 +18,14 @@ def seed(db) -> None:
         graph.upsert_source(db, file.stem, file.read_text(encoding="utf-8"))
 
 
-def serve(db, port: int = 8000) -> None:
+MOCK_TITLE = ('<h1>Recall</h1><span title="Answers and review decisions are pre-written: no LLM call. '
+              'Search, impact, versioning and the graph are real." style="margin-left:8px;padding:1px 8px;'
+              'border-radius:999px;font-size:11.5px;font-weight:600;background:#fb923c;color:#111">'
+              'mock mode: pre-written answers</span>')
+
+
+def serve(db, port: int = 8000, mock: bool = False) -> None:
+    """`mock`: answers and review decisions are pre-written (demo.py), no LLM call, no key."""
     state = {"before": None}  # graph as it was just before the last revision
 
     def api_state(_body):
@@ -26,13 +33,17 @@ def serve(db, port: int = 8000) -> None:
                 "hot": graph.hot_passages(db)}
 
     def api_ask(body):
-        from .agent import answer_question
+        if mock:
+            from .demo import mock_answer as answer_question
+        else:
+            from .agent import answer_question
 
         customer, question = body["customer"].strip(), body["question"].strip()
         if not customer or not question:
             raise ValueError("customer and question are required")
         trace: dict = {}
         answer = answer_question(db, customer, question, trace=trace)
+        trace["searches"] = [dict(search) for search in trace["searches"]]
         for search in trace["searches"]:  # the page needs neither the full text nor the ids
             search["hits"] = [
                 {"heading": h["heading"], "source": h["source"], "matched": h["matched"],
@@ -52,7 +63,10 @@ def serve(db, port: int = 8000) -> None:
         return graph.impact(db, body["source_id"], body["markdown"])
 
     def api_review(_body):
-        from .agent import review_stale_answers
+        if mock:
+            from .demo import mock_review as review_stale_answers
+        else:
+            from .agent import review_stale_answers
 
         if not graph.stale_answers(db):
             return {"summary": "Nothing to review: no answer already sent relies on a passage that "
@@ -99,7 +113,7 @@ def serve(db, port: int = 8000) -> None:
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?")[0]
             if path == "/":
-                self._send(200, "text/html", PAGE)
+                self._send(200, "text/html", PAGE.replace("<h1>Recall</h1>", MOCK_TITLE) if mock else PAGE)
             elif path == "/graph":
                 self._send(200, "text/html", viz.render(viz.snapshot(db), state["before"]))
             elif path == "/explore":
