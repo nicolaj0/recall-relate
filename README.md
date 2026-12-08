@@ -10,6 +10,8 @@ answer still holds, or drafts a correction that a human approves before it is se
 
 All data in this repository is fictional (Nimbus Mobile does not exist).
 
+![The demo page: questions, knowledge base, review queue, and the provenance graph](docs/demo.png)
+
 ## Graph model
 
 ```
