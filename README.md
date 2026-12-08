@@ -5,6 +5,8 @@ what to tell them now.
 
 ![The demo page: questions, knowledge base, review queue, and the provenance graph](docs/demo.png)
 
+Explore a 1,576-node graph in your browser: https://nicolaj0.github.io/recall-relate/
+
 All data in this repository is fictional (Nimbus Mobile does not exist).
 
 ## Use case
@@ -120,8 +122,9 @@ node to light up its lineage: what it rests on, and every customer it reaches. C
 yellow document or a pink shared term to see its blast radius; the chips at the top isolate
 stale answers, drafts awaiting approval, and answers flagged across documents.
 
-A pre-rendered copy is in the repository: download `docs/explore.html` and open it. The
-live demo page links to the same explorer for its own store ("Explore the graph").
+**Try it now, nothing to install: https://nicolaj0.github.io/recall-relate/** (the same
+page, pre-rendered and committed as `docs/explore.html`). The live demo page links to the
+explorer for its own store ("Explore the graph").
 
 ### With the agent (Anthropic API key)
 
