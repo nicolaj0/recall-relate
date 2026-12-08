@@ -45,8 +45,12 @@ for, which index matched each passage, and which passages it finally cited.
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key in `ANTHROPIC_API_KEY`
-(or in a `.env` file: add `--env-file .env` after `uv run` in the commands below).
+Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key. The agent uses Claude
+(`claude-opus-5-5`, set in `src/relate_hackathon/agent.py`) through the Anthropic API.
+Put your key in the `ANTHROPIC_API_KEY` environment variable, or in a `.env` file at the
+root of the repository containing `ANTHROPIC_API_KEY=...` (then add `--env-file .env`
+after `uv run` in the commands below). The graph logic, the search, the impact preview and
+the test below need no key.
 
 ```
 uv sync
@@ -110,3 +114,33 @@ The graph is a single file, `recall.rl`. Inspect it with the Relate CLI:
 ```
 relate query --database ./recall.rl "MATCH (a:Answer)-[:CITES]->(p) RETURN a.status, p.id"
 ```
+
+## How it uses Relate
+
+**Mode: single file.** Relate runs embedded in the Python process (`relate.connect`), and
+the whole graph is one `.rl` file: `recall.rl`, created at the root on first run. A single
+file fits the project because the provenance graph is the product's memory: it has to
+survive restarts, and one file is easy to copy, snapshot before a revision, and reset
+between demos, with no server to run.
+
+A saved graph is included: **`data/demo.rl`** holds the end state of the demo (three
+answers, one revision, one answer confirmed by the agent, one correction approved and
+sent). Explore it without an API key:
+
+```
+uv run recall --db data/demo.rl status
+uv run recall --db data/demo.rl viz graph.html --open
+relate query --database ./data/demo.rl "MATCH (k:Correction)-[:CORRECTS]->(a:Answer)-[:GIVEN_TO]->(c) RETURN c.name, k.status, k.text"
+```
+
+What the project uses from Relate: Cypher from Python, uniqueness constraints, a
+full-text index and a vector index (hybrid retrieval), transactions (a revision is
+applied atomically), variable-length paths over passage versions, and the CLI.
+
+## What else it uses
+
+- **Third-party**: Anthropic API and Python SDK (tool runner) for the two agent loops;
+  fastembed with `BAAI/bge-small-en-v1.5` for local embeddings.
+- **AI tools**: the code was written with Claude Code, under the author's direction.
+
+Built for the Relate by Neo4j Hackathon, started on December 7, 2026. MIT license.
