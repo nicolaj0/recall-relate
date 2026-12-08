@@ -103,6 +103,26 @@ uv run recall --db demo-run.rl search "Stopping my subscription"
 `impact` lists the customers a revision would affect before it is published, and
 `--cypher` prints the traversal behind it. `search` shows which index found each passage.
 
+### A large graph to explore
+
+![The explorer: the shared term "Travel Pass" and the 32 customers it reaches](docs/explore.png)
+
+```
+uv run recall --db big.rl scale --customers 400
+uv run recall --db big.rl explore --open
+```
+
+`recall scale` fills an empty store with a synthetic support history: 11 documents, a few
+hundred customers and answers, two waves of revisions, and a review that confirms some
+answers and corrects others (generated texts, no LLM call, same graph functions as the
+agent). `recall explore` writes one standalone HTML page with the whole graph. Click any
+node to light up its lineage: what it rests on, and every customer it reaches. Click a
+yellow document or a pink shared term to see its blast radius; the chips at the top isolate
+stale answers, drafts awaiting approval, and answers flagged across documents.
+
+A pre-rendered copy is in the repository: download `docs/explore.html` and open it. The
+live demo page links to the same explorer for its own store ("Explore the graph").
+
 ### With the agent (Anthropic API key)
 
 The two agent loops use Claude (`claude-opus-5-5`, set in `src/relate_hackathon/agent.py`)
@@ -141,6 +161,8 @@ review`, `recall approve` / `recall reject` (see `uv run recall --help`).
   keyless demo (`recall demo`).
 - **`recall.rl`** at the repository root: the working store, created on first run. Any
   command takes `--db <path>` to use another file.
+- `docs/explore.html`: the interactive explorer, pre-rendered on a 1,576-node graph made by
+  `recall scale` (open it in a browser, no install).
 - `data/sources/*.md` and `data/revisions/*.md`: the fictional knowledge base and its
   revised version.
 

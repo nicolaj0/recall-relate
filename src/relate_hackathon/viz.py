@@ -4,19 +4,20 @@ from __future__ import annotations
 import json
 
 
-def snapshot(db) -> dict:
+def snapshot(db, terms: bool = False) -> dict:
     """The whole graph as plain data: {nodes: [{id, label, props}], edges: [{from, type, to}]}."""
     nodes = [
         {"id": f"{row['label']}:{row['props']['id']}", "label": row["label"],
          "props": {k: v for k, v in row["props"].items() if k != "embedding"}}
         for row in (r.data() for r in db.execute(
-            "MATCH (n) WHERE NOT n:Term RETURN labels(n)[0] AS label, properties(n) AS props"))
+            "MATCH (n) WHERE $terms OR NOT n:Term RETURN labels(n)[0] AS label, properties(n) AS props",
+            {"terms": terms}))
     ]
     edges = [
         {"from": f"{row['la']}:{row['a']}", "type": row["type"], "to": f"{row['lb']}:{row['b']}"}
         for row in (r.data() for r in db.execute(
-            "MATCH (a)-[r]->(b) WHERE NOT b:Term RETURN labels(a)[0] AS la, a.id AS a, type(r) AS type, "
-            "labels(b)[0] AS lb, b.id AS b"))
+            "MATCH (a)-[r]->(b) WHERE $terms OR NOT b:Term RETURN labels(a)[0] AS la, a.id AS a, "
+            "type(r) AS type, labels(b)[0] AS lb, b.id AS b", {"terms": terms}))
     ]
     return {"nodes": nodes, "edges": edges}
 

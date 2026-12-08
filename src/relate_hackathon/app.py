@@ -8,7 +8,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from . import graph, viz
+from . import explore, graph, viz
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "sources"
 
@@ -102,6 +102,8 @@ def serve(db, port: int = 8000) -> None:
                 self._send(200, "text/html", PAGE)
             elif path == "/graph":
                 self._send(200, "text/html", viz.render(viz.snapshot(db), state["before"]))
+            elif path == "/explore":
+                self._send(200, "text/html", explore.render(db))
             elif path == "/api/state":
                 self._api(api_state)
             else:
@@ -206,7 +208,7 @@ PAGE = r"""<!doctype html>
 <body>
 <main>
   <div id="side">
-    <header><h1>Recall</h1><button class="quiet" id="reset" title="Empty the graph and reload the original knowledge base">Reset demo</button></header>
+    <header><h1>Recall</h1><a href="/explore" target="_blank" title="The whole graph, interactive: click a node to see what it rests on and who it reaches" style="margin-left:auto;margin-right:10px;font-size:12.5px;color:var(--accent)">Explore the graph</a><button class="quiet" id="reset" title="Empty the graph and reload the original knowledge base">Reset demo</button></header>
 
     <section>
       <h2>1 &middot; A CUSTOMER ASKS</h2>

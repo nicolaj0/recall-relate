@@ -48,9 +48,16 @@ def main() -> None:
     demo = commands.add_parser("demo", help="play the whole story with pre-written answers: no API key needed")
     demo.add_argument("--reset", action="store_true", help="erase the store first if it is not empty")
 
+    big = commands.add_parser("scale", help="fill an empty store with a large synthetic scenario (no API key)")
+    big.add_argument("--customers", type=int, default=400)
+    big.add_argument("--reset", action="store_true", help="erase the store first if it is not empty")
+    look = commands.add_parser("explore", help="write an interactive explorer of the whole graph (HTML)")
+    look.add_argument("file", type=Path, nargs="?", default=Path("explore.html"))
+    look.add_argument("--open", action="store_true", help="open it in the browser")
+
     args = parser.parse_args()
     # These commands only read: the file is left byte-identical (see graph.connect).
-    db = graph.connect(args.db, read_only=args.command in ("status", "viz", "snapshot", "search", "impact", "hot"))
+    db = graph.connect(args.db, read_only=args.command in ("status", "viz", "snapshot", "search", "impact", "hot", "explore"))
     try:
         if args.command == "load":
             for file in args.files:
@@ -88,6 +95,22 @@ def main() -> None:
             from .demo import run
 
             run(db, reset=args.reset, db_path=args.db)
+        elif args.command == "scale":
+            from .scale import build
+
+            if args.reset:
+                graph.reset(db)
+            build(db, customers=args.customers)
+            print(f"explore it: uv run recall {'--db ' + args.db + ' ' if args.db else ''}explore --open")
+        elif args.command == "explore":
+            from .explore import render as explore
+
+            args.file.write_text(explore(db), encoding="utf-8")
+            print(f"explorer written to {args.file}")
+            if args.open:
+                import webbrowser
+
+                webbrowser.open(args.file.resolve().as_uri())
         elif args.command == "snapshot":
             from .viz import snapshot
 
