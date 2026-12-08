@@ -13,3 +13,8 @@ the invoice is still unpaid 10 days after its due date.
 
 You can ask for a refund of a new plan within 14 days of signing up, provided you used
 less than 1 GB of data. Refunds are paid back to the original payment method.
+
+## Travel Pass charges
+
+Each day you use a Travel Pass adds 4 EUR to your next monthly bill. Travel Pass charges
+appear on a separate line of the invoice.

@@ -24,7 +24,7 @@ def main() -> None:
     db = graph.connect(":memory:")
 
     first = load(db, "sources")
-    assert sum(len(r["added"]) for r in first) == 9, first
+    assert sum(len(r["added"]) for r in first) == 10, first
 
     hits = graph.search_passages(db, "How long is the notice period to cancel?")
     assert hits and hits[0]["passage_id"] == "cancellation#notice-period@v1", hits

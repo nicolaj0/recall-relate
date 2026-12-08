@@ -1,18 +1,28 @@
 # Recall
 
-A support agent that knows which of its past answers became wrong.
-
-A RAG agent forgets where its answers came from. Recall keeps every answer linked, in a
-[Relate](https://relatedb.ai/) graph, to the exact passages it cited and to the customer
-who received it. When a source is revised, one traversal finds the answers that are now
-at risk and who received them. The agent then reviews each one: it either confirms the
-answer still holds, or drafts a correction that a human approves before it is sent.
-
-All data in this repository is fictional (Nimbus Mobile does not exist).
+A support agent that knows which of its past answers became wrong, who received them, and
+what to tell them now.
 
 ![The demo page: questions, knowledge base, review queue, and the provenance graph](docs/demo.png)
 
-## Graph model
+All data in this repository is fictional (Nimbus Mobile does not exist).
+
+## Use case
+
+A RAG agent answers customers from a knowledge base, then forgets where each answer came
+from. When the knowledge base changes, nobody knows which customers were told something
+that is no longer true. Support teams find out when the customer complains.
+
+Recall is for the people who own a knowledge base and the support team that answers from
+it. It keeps every answer linked to the exact passages it cited and to the customer who
+received it, so three questions become graph traversals:
+
+- **Who must be told?** Changed passage, answers citing it, customers who received them.
+- **What would this edit break?** The same traversal, run before publishing.
+- **What does this customer believe today?** The answer, then the chain of corrections
+  sent after it.
+
+The relationships that matter:
 
 ```
 (Customer)-[:ASKED]->(Question)<-[:ANSWERS]-(Answer)-[:CITES]->(Passage)-[:FROM]->(Source)
@@ -20,112 +30,121 @@ All data in this repository is fictional (Nimbus Mobile does not exist).
 (Passage v1)-[:SUPERSEDED_BY]->(Passage v2)
 (Correction)-[:CORRECTS]->(Answer)      (Correction)-[:BASED_ON]->(Passage)
 (Correction 2)-[:SUPERSEDES]->(Correction 1)
+(Passage)-[:MENTIONS]->(Term)           (Answer)-[:TO_CHECK]->(Passage)
 ```
 
-An answer is `valid`, then `stale` when a passage it rests on changes. After review it is
-`valid` again (with the agent's reason), or `pending` while a draft correction waits for
-approval, then `corrected`. A correction is tracked like an answer: if the passage it
-relies on changes again, the answer becomes stale again and the next correction is
-chained to the previous one.
+## How it uses Relate
 
-A revision only creates a new version of the passages whose text changed, so an answer
-citing an untouched section of the same document is left alone.
+- **Mode: single file.** Relate runs embedded in the Python process (`relate.connect`);
+  the whole graph is one `.rl` file.
+- **Why this mode:** the provenance graph is the product's memory, so it has to survive
+  restarts. One file is easy to copy, snapshot before a revision and reset between demos,
+  with no server to run.
+- **What the graph models:** sources, versioned passages, customers, questions, answers,
+  corrections, and the names passages share across documents.
 
-## Retrieval
+What happens in the graph:
 
-Passages are found with a hybrid search, both sides running inside Relate: a vector index
-(embeddings computed locally with `BAAI/bge-small-en-v1.5` through fastembed, no API key)
-and a full-text index, merged by reciprocal rank fusion. "Stopping my subscription" finds
-the cancellation passages although it shares no word with them. Outdated passage versions
-stay in the graph but are never returned.
+- **Versioned passages.** A revision creates a new version only of the passages whose
+  text changed, linked to the old one, so an answer citing an untouched section of the
+  same document is left alone. A revision is applied in one transaction.
+- **Stale answers.** An answer is `valid`, then `stale` when a passage it rests on
+  changes. The review agent compares what the customer was told with what changed: it
+  either confirms the answer (`valid` again, with its reason) or drafts a correction
+  (`pending`), which a human approves (`corrected`) or rejects.
+- **Corrections are tracked like answers.** If the passage changes again, the customer is
+  flagged again and the second correction is chained to the first.
+- **Across documents.** Passages are linked to the names they mention ("Travel Pass").
+  When the roaming document changes the Travel Pass price, an answer that only cites the
+  *billing* document, which still quotes the old price, is flagged too: a three-hop
+  traversal through the shared term. The agent then reports the inconsistency between the
+  two documents.
+- **Hybrid retrieval inside Relate.** A vector index and a full-text index over the
+  passages, merged by reciprocal rank fusion. Embeddings are computed locally
+  (`BAAI/bge-small-en-v1.5` through fastembed, no API key).
 
-`uv run recall search "Stopping my subscription"` runs the search alone and prints which
-index found each passage. In the browser demo, every answer shows what the agent searched
-for, which index matched each passage, and which passages it finally cited.
+Relate features used: Cypher from Python, uniqueness constraints, full-text index, vector
+index, transactions, variable-length paths over passage versions, the CLI, and the MCP
+and Bolt surfaces of `relate serve` to explore the store.
 
-## Setup
+## Setup and run
 
-Requires [uv](https://docs.astral.sh/uv/) and an Anthropic API key. The agent uses Claude
-(`claude-opus-5-5`, set in `src/relate_hackathon/agent.py`) through the Anthropic API.
-Put your key in the `ANTHROPIC_API_KEY` environment variable, or in a `.env` file at the
-root of the repository containing `ANTHROPIC_API_KEY=...` (then add `--env-file .env`
-after `uv run` in the commands below). The graph logic, the search, the impact preview and
-the test below need no key.
+Prerequisite: [uv](https://docs.astral.sh/uv/). Python and dependencies are installed by
+`uv sync`.
 
 ```
+git clone https://github.com/nicolaj0/recall-relate
+cd recall-relate
 uv sync
-uv run python tests/test_graph.py     # graph logic, no LLM call
+uv run python tests/test_graph.py      # prints "ok": the graph logic, no LLM call
 ```
 
-## Demo in the browser
+### First result without an API key
+
+```
+uv run recall --db demo-run.rl demo
+uv run recall --db demo-run.rl viz graph.html --open
+```
+
+`recall demo` plays the whole story on a fresh store: customers ask, two documents are
+revised, answers become stale, the review confirms one and corrects the others. Answers
+and review decisions are pre-written in this mode; everything else (versioning, impact,
+stale detection, the correction chain) is the real graph logic.
+
+Useful read-only commands, none of which needs a key:
+
+```
+uv run recall --db demo-run.rl status                 # every answer, its state, its corrections
+uv run recall --db demo-run.rl hot                    # passages the most customers depend on
+uv run recall --db demo-run.rl impact --cypher data/revisions/roaming.md
+uv run recall --db demo-run.rl search "Stopping my subscription"
+```
+
+`impact` lists the customers a revision would affect before it is published, and
+`--cypher` prints the traversal behind it. `search` shows which index found each passage.
+
+### With the agent (Anthropic API key)
+
+The two agent loops use Claude (`claude-opus-5-5`, set in `src/relate_hackathon/agent.py`)
+through the Anthropic API. Put your key in the `ANTHROPIC_API_KEY` environment variable, or
+in a `.env` file at the root containing `ANTHROPIC_API_KEY=...` and add `--env-file .env`
+after `uv run`.
 
 ```
 uv run --env-file .env recall serve
 ```
 
-Open http://127.0.0.1:8000. The page plays the whole story next to the live graph:
+Open http://127.0.0.1:8000. The page plays the story next to the live graph:
 
-1. **A customer asks** - pick Alice, Bob, Chloe, Dana or Emma (or type your own) and let
-   the agent answer.
-2. **The knowledge base changes** - edit a source, for instance the notice period or the
-   Travel Pass price, and publish. Answers citing a changed passage turn red.
-   "Preview impact" shows, before publishing, which customers would hold an outdated
-   answer. It is a pure graph traversal: no LLM call, nothing written.
-3. **The agent reviews what it said** - for each stale answer it compares what the customer
-   was told with what changed, then confirms the answer or drafts a correction, with its
-   reason. You approve or reject each draft; a rejected one goes back to the agent.
+1. **A customer asks.** Pick an example or type your own. The page shows what the agent
+   searched for, which index matched each passage, and what it cited.
+2. **The knowledge base changes.** Edit a source. "Preview impact" shows who would hold an
+   outdated answer, and the Cypher behind it, before "Publish revision".
+3. **The agent reviews what it said.** For each stale answer it confirms or drafts a
+   correction, with its reason. You approve or reject each draft.
 
-To see the agent decline to bother a customer: ask Emma's question (data in Spain), then
-publish `data/revisions/roaming.md`. Her answer cites a passage that changed, but only to
-add three countries, so the agent confirms it.
+Two cases worth trying:
 
-"Reset demo" empties the graph and reloads the original knowledge base.
+- **The agent leaves a customer alone.** Ask Emma's question (data in Spain), then publish
+  `data/revisions/roaming.md`. Her answer cites a passage that changed, but only to add
+  three countries, so the agent confirms it.
+- **Two documents disagree.** Ask Farid's question (Travel Pass on the bill), then publish
+  the same revision. His answer cites only the billing document, which was not edited.
+  Recall flags it through the shared term, and the agent reports the inconsistency.
 
-## Demo from the command line
+The same story from the command line: `recall load`, `recall ask --customer`, `recall
+review`, `recall approve` / `recall reject` (see `uv run recall --help`).
 
-```
-uv run recall load data/sources/cancellation.md data/sources/roaming.md data/sources/billing.md
-uv run recall ask --customer "Alice Martin" "If I cancel today, when does my plan stop?"
-uv run recall ask --customer "Bob Durand" "On which day of the month am I billed?"
-uv run recall ask --customer "Chloe Petit" "How much does mobile data cost in Japan?"
-uv run recall status
+## Where the data lives
 
-uv run recall snapshot before.json
+- **`data/demo.rl`**: a saved graph included in the repository, the end state of the
+  keyless demo (`recall demo`).
+- **`recall.rl`** at the repository root: the working store, created on first run. Any
+  command takes `--db <path>` to use another file.
+- `data/sources/*.md` and `data/revisions/*.md`: the fictional knowledge base and its
+  revised version.
 
-# Read-only preview: who received an answer citing what this revision changes?
-uv run recall impact data/revisions/cancellation.md data/revisions/roaming.md
-
-# The knowledge base changes: notice period 30 -> 14 days, Travel Pass 4 -> 6 EUR.
-uv run recall load data/revisions/cancellation.md data/revisions/roaming.md
-uv run recall viz graph.html --before before.json --open
-uv run recall review
-uv run recall status                  # lists the draft corrections with their ids
-uv run recall approve <correction-id> # or: recall reject <correction-id>
-```
-
-`recall viz` writes a standalone HTML page of the graph. With `--before`, a toggle
-switches between the graph before and after the revision: stale answers turn red, along
-with the citation that broke, and each outdated passage sits next to its new version.
-
-Alice and Chloe get a draft correction; Bob's answer cites an unchanged source and stays valid.
-
-The graph is a single file, `recall.rl`. Inspect it with the Relate CLI:
-
-```
-relate query --database ./recall.rl "MATCH (a:Answer)-[:CITES]->(p) RETURN a.status, p.id"
-```
-
-## How it uses Relate
-
-**Mode: single file.** Relate runs embedded in the Python process (`relate.connect`), and
-the whole graph is one `.rl` file: `recall.rl`, created at the root on first run. A single
-file fits the project because the provenance graph is the product's memory: it has to
-survive restarts, and one file is easy to copy, snapshot before a revision, and reset
-between demos, with no server to run.
-
-A saved graph is included: **`data/demo.rl`** holds the end state of the demo (three
-answers, one revision, one answer confirmed by the agent, one correction approved and
-sent). Explore it without an API key:
+Inspect the saved graph:
 
 ```
 uv run recall --db data/demo.rl status
@@ -133,9 +152,12 @@ uv run recall --db data/demo.rl viz graph.html --open
 relate query --database ./data/demo.rl "MATCH (k:Correction)-[:CORRECTS]->(a:Answer)-[:GIVEN_TO]->(c) RETURN c.name, k.status, k.text"
 ```
 
-What the project uses from Relate: Cypher from Python, uniqueness constraints, a
-full-text index and a vector index (hybrid retrieval), transactions (a revision is
-applied atomically), variable-length paths over passage versions, and the CLI.
+Or serve it to an agent over MCP, or to a Bolt client, with the Relate CLI:
+
+```
+relate serve --database ./data/demo.rl --read-only --mcp stdio
+relate serve --database ./data/demo.rl --read-only --bolt 7687
+```
 
 ## What else it uses
 

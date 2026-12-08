@@ -10,12 +10,12 @@ def snapshot(db) -> dict:
         {"id": f"{row['label']}:{row['props']['id']}", "label": row["label"],
          "props": {k: v for k, v in row["props"].items() if k != "embedding"}}
         for row in (r.data() for r in db.execute(
-            "MATCH (n) RETURN labels(n)[0] AS label, properties(n) AS props"))
+            "MATCH (n) WHERE NOT n:Term RETURN labels(n)[0] AS label, properties(n) AS props"))
     ]
     edges = [
         {"from": f"{row['la']}:{row['a']}", "type": row["type"], "to": f"{row['lb']}:{row['b']}"}
         for row in (r.data() for r in db.execute(
-            "MATCH (a)-[r]->(b) RETURN labels(a)[0] AS la, a.id AS a, type(r) AS type, "
+            "MATCH (a)-[r]->(b) WHERE NOT b:Term RETURN labels(a)[0] AS la, a.id AS a, type(r) AS type, "
             "labels(b)[0] AS lb, b.id AS b"))
     ]
     return {"nodes": nodes, "edges": edges}
@@ -76,6 +76,7 @@ TEMPLATE = r"""<!doctype html>
   .edge.SUPERSEDED_BY { stroke: var(--muted); stroke-dasharray: 5 4; }
   .edge.SUPERSEDES { stroke: var(--correction); stroke-dasharray: 5 4; }
   .edge.CORRECTS, .edge.BASED_ON { stroke: var(--correction); stroke-dasharray: 2 4; }
+  .edge.TO_CHECK { stroke: var(--pending); stroke-width: 2.2; stroke-dasharray: 7 4; }
   .edge.broken { stroke: var(--stale); stroke-width: 2.2; }
   .node { cursor: pointer; transition: opacity .45s; }
   .node rect { fill: var(--node); stroke: var(--node-border); stroke-width: 1.4; transition: fill .45s, stroke .45s; }
@@ -117,6 +118,7 @@ TEMPLATE = r"""<!doctype html>
   <span><i style="background:var(--pending-bg);border-color:var(--pending)"></i>draft correction awaiting approval</span>
   <span><i style="background:var(--corrected-bg);border-color:var(--corrected)"></i>corrected answer</span>
   <span><i style="background:var(--correction-bg);border-color:var(--correction)"></i>correction</span>
+  <span><i style="background:transparent;border-color:var(--pending);border-style:dashed"></i>to check: a related passage in another document changed</span>
   <span><i style="background:var(--outdated-bg);border-color:var(--node-border);border-style:dashed"></i>outdated passage</span>
 </div>
 <div class="card"><svg id="graph" role="img" aria-label="Provenance graph"></svg></div>

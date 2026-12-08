@@ -49,6 +49,13 @@ the customer was told with what actually changed, then do exactly one of:
   customer: what changed and what it means for them. Cite the new passage ids it relies
   on. If a passage was removed with no replacement, say the earlier information no longer
   applies and cite another current passage found with search_passages.
+An answer can also be listed although the passages it cites did not change: `changes` is
+then empty and `related` lists passages of OTHER documents that changed and mention the
+same thing (`term`), while `cited` gives the unchanged passages the answer rests on. Two
+documents may now disagree. If what the customer was told is contradicted by the changed
+passage, draft a correction citing that changed passage, and start your reason with
+"Knowledge base inconsistency:" followed by the passage that still has to be updated.
+If the changed passage does not touch what they were told, confirm the answer.
 Give a one-sentence reason in both cases; a human reads it before approving. Corrections
 are drafts: a human approves them before they are sent. Process every stale answer, then
 reply with one line per customer: confirmed or correction drafted, and why. Plain text,

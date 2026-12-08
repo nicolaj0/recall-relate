@@ -22,7 +22,8 @@ def serve(db, port: int = 8000) -> None:
     state = {"before": None}  # graph as it was just before the last revision
 
     def api_state(_body):
-        return {"sources": graph.sources(db), "answers": graph.overview(db)}
+        return {"sources": graph.sources(db), "answers": graph.overview(db),
+                "hot": graph.hot_passages(db)}
 
     def api_ask(body):
         from .agent import answer_question
@@ -165,6 +166,13 @@ PAGE = r"""<!doctype html>
   #impact-out b.warn { color: var(--stale); } #impact-out b.safe { color: var(--valid); }
   #impact-out .passage { margin-top: 6px; font-weight: 650; }
   #impact-out .who { padding-left: 10px; }
+  #impact-out details { margin-top: 8px; }
+  #impact-out summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
+  #impact-out .hint { margin: 8px 0 0; }
+  #impact-out pre { margin: 6px 0 0; padding: 8px; max-width: 100%; overflow-x: auto; white-space: pre;
+         font: 11.5px/1.5 ui-monospace, Consolas, monospace; color: var(--ink);
+         background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  #hot .where { color: var(--muted); font-size: 12.5px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .out { margin: 10px 0 0; padding: 9px 11px; border-left: 3px solid var(--accent);
          background: var(--bg); border-radius: 0 6px 6px 0; white-space: pre-wrap; }
@@ -229,6 +237,12 @@ PAGE = r"""<!doctype html>
     </section>
 
     <section>
+      <h2>LOAD-BEARING PASSAGES</h2>
+      <p class="hint">Current passages ranked by how many customers were told something that rests on them.</p>
+      <ul id="hot"></ul>
+    </section>
+
+    <section>
       <h2>ANSWERS SENT</h2>
       <ul id="answers"></ul>
     </section>
@@ -242,6 +256,7 @@ const EXAMPLES = [
   ["Chloe Petit", "How much does mobile data cost in Japan?"],
   ["Dana Roy", "I'm relocating and want to stop my subscription. How long will I keep paying?"],
   ["Emma Leroy", "Will I pay extra to use my mobile data in Spain?"],
+  ["Farid Benali", "How will a Travel Pass show up on my bill?"],
 ];
 const $ = id => document.getElementById(id);
 let sources = [];
@@ -287,6 +302,16 @@ async function refresh(view = "after") {
     return li;
   }));
   if (!state.answers.length) $("answers").textContent = "No answer yet.";
+  const hot = state.hot || [];
+  $("hot").replaceChildren(...hot.map(h => {
+    const li = document.createElement("li");
+    const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; li.append(d); };
+    add("", h.heading);
+    add("where", h.source);
+    add("who", `${h.customers.length} customer${h.customers.length > 1 ? "s" : ""}: ${h.customers.join(", ")}`);
+    return li;
+  }));
+  if (!hot.length) $("hot").textContent = "No sent answer rests on any passage yet.";
   $("graph").src = "/graph?t=" + Date.now() + (view ? "#" + view : "");
 }
 
@@ -365,7 +390,7 @@ $("impact").onclick = () => run($("impact"), "impact-out", "Tracing citations…
   box.replaceChildren();
   const touched = r.changed.length + r.removed.length + r.added.length;
   const n = r.customers.length;
-  if (!touched) { box.append(make("b", "", "Nothing would change in this source.")); return; }
+  if (!touched) { box.append(make("b", "", "Nothing would change in this source.")); showCypher(box, r.cypher); return; }
   box.append(n
     ? make("b", "warn", `${n} customer${n > 1 ? "s" : ""} would hold an outdated answer`)
     : make("b", "safe", "No sent answer cites what you changed"));
@@ -377,7 +402,23 @@ $("impact").onclick = () => run($("impact"), "impact-out", "Tracing citations…
     }
   }
   if (r.added.length) box.append(make("div", "who", "New: " + r.added.join(", ")));
+  for (const x of r.related || []) {
+    box.append(make("div", "passage", `To check: ${x.source} / ${x.heading} also mentions "${x.term}"`));
+    box.append(make("div", "who", `${x.customer}: ${x.question}`));
+  }
+  showCypher(box, r.cypher);
 });
+// The Cypher that produced the preview, exactly as it ran.
+function showCypher(box, queries) {
+  if (!queries || !queries.length) return;
+  const hint = document.createElement("p"); hint.className = "hint";
+  hint.textContent = "Graph traversals, no LLM: changed passage, answers citing it, customers; then through shared terms into other documents.";
+  const details = document.createElement("details");
+  const summary = document.createElement("summary"); summary.textContent = "The graph query behind this";
+  const pre = document.createElement("pre"); pre.textContent = queries.join("\n\n");
+  details.append(summary, pre);
+  box.append(hint, details);
+}
 // A preview describes the text as it was when asked: drop it once the context moves on.
 for (const [id, event] of [["source", "change"], ["revise", "click"], ["reset", "click"]])
   $(id).addEventListener(event, () => show("impact-out", ""));

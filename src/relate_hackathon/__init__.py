@@ -18,6 +18,8 @@ def main() -> None:
 
     preview = commands.add_parser("impact", help="show which sent answers a revision would break, without publishing it")
     preview.add_argument("files", nargs="+", type=Path, help="revised markdown; the file name is the source id")
+    preview.add_argument("--cypher", action="store_true", help="also print the graph queries that produced the result")
+    commands.add_parser("hot", help="rank the passages most customers' answers rest on (risky to edit)")
 
     ask = commands.add_parser("ask", help="answer a customer question and record its provenance")
     ask.add_argument("--customer", required=True)
@@ -43,8 +45,12 @@ def main() -> None:
     web = commands.add_parser("serve", help="run the interactive demo in the browser")
     web.add_argument("--port", type=int, default=8000)
 
+    demo = commands.add_parser("demo", help="play the whole story with pre-written answers: no API key needed")
+    demo.add_argument("--reset", action="store_true", help="erase the store first if it is not empty")
+
     args = parser.parse_args()
-    db = graph.connect(args.db)
+    # These commands only read: the file is left byte-identical (see graph.connect).
+    db = graph.connect(args.db, read_only=args.command in ("status", "viz", "snapshot", "search", "impact", "hot"))
     try:
         if args.command == "load":
             for file in args.files:
@@ -52,7 +58,13 @@ def main() -> None:
                 print(json.dumps(result, indent=2))
         elif args.command == "impact":
             for file in args.files:
-                print(graph.format_impact(graph.impact(db, file.stem, file.read_text(encoding="utf-8"))))
+                result = graph.impact(db, file.stem, file.read_text(encoding="utf-8"))
+                print(graph.format_impact(result))
+                if args.cypher:
+                    print("\nThe graph queries behind this ($ids = passages that would change):\n\n"
+                          + "\n\n".join(result["cypher"]))
+        elif args.command == "hot":
+            print(graph.format_hot(graph.hot_passages(db)))
         elif args.command == "ask":
             from .agent import answer_question
 
@@ -72,6 +84,10 @@ def main() -> None:
             from .app import serve
 
             serve(db, args.port)
+        elif args.command == "demo":
+            from .demo import run
+
+            run(db, reset=args.reset, db_path=args.db)
         elif args.command == "snapshot":
             from .viz import snapshot
 
